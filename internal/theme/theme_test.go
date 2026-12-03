@@ -230,8 +230,9 @@ func TestPaletteFromOSTheme_RichFormatUsesNamedShades(t *testing.T) {
 	want := Palette{
 		Bg: "#0d171f", Primary: "#91b0de", Text: "#c2d9e9", Dim: "#899eac",
 		// muted (#5f6468) is 3.03:1 on this background: fine for Border,
-		// too faint for Subtle's hint text, so it's lifted to 4.5:1.
-		Subtle: "#79858d", Border: "#5f6468", BgAlt: "#252e35",
+		// too faint for Subtle's hint text, so it's lifted to 4.5:1 on
+		// both Bg and BgAlt.
+		Subtle: "#8a9aa6", Border: "#5f6468", BgAlt: "#252e35",
 		Success: "#99c2ed", Warning: "#a4cbf7", Danger: "#c79ea9",
 		Accent: "#9dc6e9", Highlight: "#afcfff",
 	}
@@ -246,14 +247,14 @@ func TestPaletteFromOSTheme_MinimalFormatDerivesMissingShades(t *testing.T) {
 	kv := map[string]string{
 		"background": "#000000",
 		"foreground": "#ffffff",
-		"accent":     "#4080c0",
+		"accent":     "#6aa0e0",
 	}
 
 	p, ok := paletteFromOSTheme(kv)
 	if !ok {
 		t.Fatal("paletteFromOSTheme() ok = false, want true")
 	}
-	if p.Bg != "#000000" || p.Primary != "#4080c0" || p.Text != "#ffffff" {
+	if p.Bg != "#000000" || p.Primary != "#6aa0e0" || p.Text != "#ffffff" {
 		t.Fatalf("base fields wrong: %+v", p)
 	}
 	// Derived grays should sit strictly between Bg and Text, in order.
@@ -561,8 +562,10 @@ func TestPaletteFromOSTheme_LiftsIllegibleShades(t *testing.T) {
 	text := map[string]lipgloss.Color{"Text": p.Text, "Dim": p.Dim, "Subtle": p.Subtle, "Primary": p.Primary,
 		"Accent": p.Accent, "Success": p.Success, "Warning": p.Warning, "Danger": p.Danger, "Highlight": p.Highlight}
 	for name, c := range text {
-		if r := contrastRatio(string(c), string(p.Bg)); r < 4.5 {
-			t.Errorf("%s %v is %.2f:1 on %v, want at least 4.5", name, c, r, p.Bg)
+		for _, bg := range []lipgloss.Color{p.Bg, p.BgAlt} {
+			if r := contrastRatio(string(c), string(bg)); r < 4.5 {
+				t.Errorf("%s %v is %.2f:1 on %v, want at least 4.5", name, c, r, bg)
+			}
 		}
 	}
 	toSum := func(c lipgloss.Color) int {
@@ -576,8 +579,13 @@ func TestPaletteFromOSTheme_LiftsIllegibleShades(t *testing.T) {
 		t.Errorf("Border %v is %.2f:1, want at least 3", p.Border, r)
 	}
 	// Shades that already pass are left exactly as the theme set them.
-	if p.Success != "#63C98B" || p.Danger != "#E8505B" {
-		t.Errorf("legible shades were changed: Success=%v Danger=%v", p.Success, p.Danger)
+	if p.Success != "#63C98B" {
+		t.Errorf("legible shade was changed: Success=%v", p.Success)
+	}
+	// Danger passes on Bg (5.0:1) but not on the selected-row BgAlt, so it
+	// must be lifted.
+	if p.Danger == "#E8505B" {
+		t.Errorf("Danger %v was left at %.2f:1 on BgAlt %v", p.Danger, contrastRatio("#E8505B", string(p.BgAlt)), p.BgAlt)
 	}
 }
 
@@ -587,5 +595,35 @@ func TestContrastRatio_KnownValues(t *testing.T) {
 	}
 	if r := contrastRatio("#C2D9E9", "#899EAC"); r < 1.90 || r > 1.92 {
 		t.Errorf("text on subtle = %.3f, want 1.91", r)
+	}
+}
+
+func TestCheckReload_ReturnsToStateDirAfterSwapWindow(t *testing.T) {
+	saveGlobalState(t)
+	dir := t.TempDir()
+	stateDir, configDir := filepath.Join(dir, "state"), filepath.Join(dir, "config")
+	statePath := filepath.Join(stateDir, "colors.toml")
+	// A leftover old-layout theme from before an aliasOS update.
+	configPath := writeOSTheme(t, configDir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#4080c0\"\n")
+	themeCandidates = func() []string { return []string{statePath, configPath} }
+
+	// A check lands mid-swap, while the state theme is briefly missing, so
+	// notch falls back to the leftover file.
+	lastOSThemePath = statePath
+	CheckReload()
+	if lastOSThemePath != configPath {
+		t.Fatalf("mid-swap lastOSThemePath = %v, want the leftover %v", lastOSThemePath, configPath)
+	}
+
+	// The swap finishes: the next check must go back to the state theme.
+	writeOSTheme(t, stateDir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#60a0e0\"\n")
+	if !CheckReload() {
+		t.Fatal("CheckReload() should report a change once the state theme is back")
+	}
+	if lastOSThemePath != statePath {
+		t.Errorf("lastOSThemePath = %v, want %v", lastOSThemePath, statePath)
+	}
+	if Colors.Primary != "#60a0e0" {
+		t.Errorf("Colors.Primary = %v, want #60a0e0 from the state theme", Colors.Primary)
 	}
 }

@@ -119,7 +119,7 @@ One exception to the "one-shot, exits immediately" rule above: `notch watch` run
 
 ## Theming
 
-On aliasOS, Notch follows the desktop theme: it reads the active theme's `colors.toml` from `$XDG_STATE_HOME/aliasos/current/theme/` (`~/.local/state/aliasos/current/theme/` if `XDG_STATE_HOME` isn't set), or from `~/.config/aliasos/current/theme/` on older aliasOS installs, and recolors itself live when you switch themes. Shades a theme sets too dark to read on its background are lifted to WCAG AA contrast (4.5:1 for text, 3:1 for borders). Without aliasOS, Notch uses the built-in palette below.
+On aliasOS, Notch follows the desktop theme: it reads the active theme's `colors.toml` from `$XDG_STATE_HOME/aliasos/current/theme/` (`~/.local/state/aliasos/current/theme/` if `XDG_STATE_HOME` isn't set), or from `~/.config/aliasos/current/theme/` on older aliasOS installs, and recolors itself live when you switch themes. Shades a theme sets too dark to read on its background are lifted to WCAG AA contrast (4.5:1 for text on both the background and the selected-row background, 3:1 for borders). Without aliasOS, Notch uses the built-in palette below.
 
 Either way, a config file overrides any color, and it always wins.
 
@@ -143,7 +143,7 @@ highlight = #AFCFFF
 
 - Colors must be 6-digit hex (`#RRGGBB`). Unknown keys and invalid values are ignored; anything you don't set comes from the desktop theme, or the default shown above.
 - Lines starting with `#` are comments; blank lines are ignored.
-- Changes are picked up automatically while Notch is running — no restart needed. Deleting the file reverts to the built-in default.
+- Changes are picked up automatically while Notch is running — no restart needed. Deleting the file reverts to the desktop theme, or the built-in default without one.
 
 ---
 

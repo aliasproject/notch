@@ -395,13 +395,14 @@ func paletteFromOSTheme(kv map[string]string) (Palette, bool) {
 	}
 
 	// Desktop themes pick these shades for their own UI, not for notch's
-	// text, and some are too dark to read on the background (Night City's
-	// color8, used as Dim, is 3.4:1). Lift any that fall short of WCAG AA
-	// toward the foreground: 4.5:1 for text, 3:1 for rules and borders.
+	// text, and some are too dark to read (Aether's muted, used as Subtle,
+	// is 3.03:1). Lift any that fall short of WCAG AA toward the
+	// foreground: 4.5:1 for text, on both Bg and BgAlt (the selected row
+	// and panels), and 3:1 for the border, which is drawn on Bg.
 	for _, c := range []*lipgloss.Color{&p.Text, &p.Dim, &p.Subtle, &p.Primary, &p.Accent, &p.Success, &p.Warning, &p.Danger, &p.Highlight} {
-		*c = legible(*c, bg, fg, 4.5)
+		*c = legible(*c, fg, 4.5, bg, string(p.BgAlt))
 	}
-	p.Border = legible(p.Border, bg, fg, 3)
+	p.Border = legible(p.Border, fg, 3, bg)
 	return p, true
 }
 
@@ -431,14 +432,22 @@ func contrastRatio(a, b string) float64 {
 }
 
 // legible returns c unchanged when it already reaches min contrast against
-// bg; otherwise it blends c toward toward in 5% steps until it does, ending
-// at toward itself.
-func legible(c lipgloss.Color, bg, toward string, min float64) lipgloss.Color {
-	if contrastRatio(string(c), bg) >= min {
+// every one of bgs; otherwise it blends c toward toward in 5% steps until it
+// does, ending at toward itself.
+func legible(c lipgloss.Color, toward string, min float64, bgs ...string) lipgloss.Color {
+	passes := func(v string) bool {
+		for _, bg := range bgs {
+			if contrastRatio(v, bg) < min {
+				return false
+			}
+		}
+		return true
+	}
+	if passes(string(c)) {
 		return c
 	}
 	for t := 0.05; t < 1; t += 0.05 {
-		if v := blend(string(c), toward, t); contrastRatio(string(v), bg) >= min {
+		if v := blend(string(c), toward, t); passes(string(v)) {
 			return v
 		}
 	}
@@ -464,16 +473,17 @@ func loadOSTheme(path string) (Palette, bool) {
 func CheckReload() bool {
 	changed := false
 
-	// The theme may have moved since the last load (an aliasOS update moves
-	// it from ~/.config to ~/.local/state), so look again whenever the file
-	// we were tracking is gone.
+	// Resolve the theme's location on every check, not just at startup: an
+	// aliasOS update moves it from ~/.config to ~/.local/state, and a theme
+	// switch briefly removes it, which can make a leftover old-layout file
+	// the only one present. Re-resolving each time moves to whichever
+	// existing candidate ranks highest, so a brief detour corrects itself on
+	// the next check.
 	if lastOSThemePath != "" {
-		if _, err := os.Stat(lastOSThemePath); err != nil {
-			if p, err := aliasosThemePath(); err == nil && p != lastOSThemePath {
-				if _, err := os.Stat(p); err == nil {
-					lastOSThemePath = p
-					haveOSThemeFile = false
-				}
+		if p, err := aliasosThemePath(); err == nil && p != lastOSThemePath {
+			if _, err := os.Stat(p); err == nil {
+				lastOSThemePath = p
+				haveOSThemeFile = false
 			}
 		}
 	}
