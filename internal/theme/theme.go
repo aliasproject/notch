@@ -1,7 +1,8 @@
 // Package theme resolves the app's color palette. The palette tracks the
-// desktop's live theme when one is available
-// (~/.config/aliasos/current/theme/colors.toml, aliasos's "Aether" theme
-// format), and can be further overridden by a user config file at
+// desktop's live theme when one is available (aliasOS's
+// current/theme/colors.toml, under $XDG_STATE_HOME/aliasos on current
+// aliasOS and ~/.config/aliasos on older installs), and can be further
+// overridden by a user config file at
 // $XDG_CONFIG_HOME/notch/theme.conf (falling back to
 // ~/.config/notch/theme.conf) — so notch recolors itself when the desktop
 // theme changes, and a notch-specific tweak always wins over both. See
@@ -10,7 +11,9 @@ package theme
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -90,14 +93,53 @@ func configPath() (string, error) {
 	return filepath.Join(dir, "notch", "theme.conf"), nil
 }
 
-// aliasosThemePath returns the path aliasos writes the active theme's colors
-// to. aliasos rewrites this file in place whenever the user switches themes.
-func aliasosThemePath() (string, error) {
-	dir, err := os.UserConfigDir()
+// themeCandidates lists where aliasOS may keep the active theme's colors,
+// newest layout first. It's a variable so tests can point it away from
+// whatever theme exists on the machine running them.
+var themeCandidates = aliasosThemePaths
+
+// aliasosThemePaths returns the possible locations of aliasOS's active theme
+// colors: $XDG_STATE_HOME/aliasos/current/theme/colors.toml (falling back to
+// ~/.local/state), where current aliasOS writes it, then the old
+// $XDG_CONFIG_HOME/aliasos/current/theme/colors.toml for older installs.
+func aliasosThemePaths() []string {
+	var paths []string
+	if dir, err := stateDir(); err == nil {
+		paths = append(paths, filepath.Join(dir, "aliasos", "current", "theme", "colors.toml"))
+	}
+	if dir, err := os.UserConfigDir(); err == nil {
+		paths = append(paths, filepath.Join(dir, "aliasos", "current", "theme", "colors.toml"))
+	}
+	return paths
+}
+
+// stateDir returns $XDG_STATE_HOME, or ~/.local/state when it's unset or not
+// absolute (per the XDG base directory spec).
+func stateDir() (string, error) {
+	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" && filepath.IsAbs(dir) {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "aliasos", "current", "theme", "colors.toml"), nil
+	return filepath.Join(home, ".local", "state"), nil
+}
+
+// aliasosThemePath returns the first candidate theme file that exists, or the
+// newest-layout candidate when none does (so a theme applied later is found
+// there). aliasOS replaces this file whenever the user switches themes.
+func aliasosThemePath() (string, error) {
+	paths := themeCandidates()
+	if len(paths) == 0 {
+		return "", errors.New("no aliasOS theme location")
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	return paths[0], nil
 }
 
 // load resolves the initial palette: the aliasos OS theme if one is present,
@@ -302,10 +344,14 @@ func paletteFromOSTheme(kv map[string]string) (Palette, bool) {
 	} else {
 		p.Text = lipgloss.Color(fg)
 	}
-	if v, ok := pickHex(kv, "dark_fg", "dark_foreground", "color8"); ok {
+	// Not color8: ANSI "bright black" is a comment gray, often darker than
+	// Subtle would be, which inverts the text > dim > subtle hierarchy.
+	// 0.7 lands where the bar widget's own dim text does
+	// (Qt.darker(foreground, 1.4)).
+	if v, ok := pickHex(kv, "dark_fg", "dark_foreground"); ok {
 		p.Dim = lipgloss.Color(v)
 	} else {
-		p.Dim = blend(bg, fg, 0.55)
+		p.Dim = blend(bg, fg, 0.7)
 	}
 	if v, ok := pickHex(kv, "muted"); ok {
 		p.Subtle = lipgloss.Color(v)
@@ -347,7 +393,56 @@ func paletteFromOSTheme(kv map[string]string) (Palette, bool) {
 	} else {
 		p.Highlight = p.Primary
 	}
+
+	// Desktop themes pick these shades for their own UI, not for notch's
+	// text, and some are too dark to read on the background (Night City's
+	// color8, used as Dim, is 3.4:1). Lift any that fall short of WCAG AA
+	// toward the foreground: 4.5:1 for text, 3:1 for rules and borders.
+	for _, c := range []*lipgloss.Color{&p.Text, &p.Dim, &p.Subtle, &p.Primary, &p.Accent, &p.Success, &p.Warning, &p.Danger, &p.Highlight} {
+		*c = legible(*c, bg, fg, 4.5)
+	}
+	p.Border = legible(p.Border, bg, fg, 3)
 	return p, true
+}
+
+// relLuminance returns a hex color's WCAG relative luminance.
+func relLuminance(hex string) float64 {
+	r, g, b, ok := hexChannels(hex)
+	if !ok {
+		return 0
+	}
+	lin := func(v int) float64 {
+		c := float64(v) / 255
+		if c <= 0.03928 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
+}
+
+// contrastRatio returns the WCAG contrast ratio between two hex colors.
+func contrastRatio(a, b string) float64 {
+	la, lb := relLuminance(a), relLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+// legible returns c unchanged when it already reaches min contrast against
+// bg; otherwise it blends c toward toward in 5% steps until it does, ending
+// at toward itself.
+func legible(c lipgloss.Color, bg, toward string, min float64) lipgloss.Color {
+	if contrastRatio(string(c), bg) >= min {
+		return c
+	}
+	for t := 0.05; t < 1; t += 0.05 {
+		if v := blend(string(c), toward, t); contrastRatio(string(v), bg) >= min {
+			return v
+		}
+	}
+	return lipgloss.Color(toward)
 }
 
 // loadOSTheme reads and parses the aliasos theme file at path into a
@@ -368,6 +463,20 @@ func loadOSTheme(path string) (Palette, bool) {
 // common case is one or two os.Stat calls with no reload.
 func CheckReload() bool {
 	changed := false
+
+	// The theme may have moved since the last load (an aliasOS update moves
+	// it from ~/.config to ~/.local/state), so look again whenever the file
+	// we were tracking is gone.
+	if lastOSThemePath != "" {
+		if _, err := os.Stat(lastOSThemePath); err != nil {
+			if p, err := aliasosThemePath(); err == nil && p != lastOSThemePath {
+				if _, err := os.Stat(p); err == nil {
+					lastOSThemePath = p
+					haveOSThemeFile = false
+				}
+			}
+		}
+	}
 
 	if lastOSThemePath != "" {
 		if info, err := os.Stat(lastOSThemePath); err == nil {
@@ -496,7 +605,7 @@ func Watch() <-chan struct{} {
 // notch theme.conf paths, de-duplicated.
 func watchDirs() []string {
 	var candidates []string
-	if p, err := aliasosThemePath(); err == nil {
+	for _, p := range themeCandidates() {
 		// .../aliasos/current/theme/colors.toml -> .../aliasos/current
 		candidates = append(candidates, filepath.Dir(filepath.Dir(p)))
 	}

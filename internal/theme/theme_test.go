@@ -19,11 +19,14 @@ func saveGlobalState(t *testing.T) {
 	t.Helper()
 	path, mtime, have, colors := lastLoadedPath, lastLoadedMTime, haveFile, Colors
 	osPath, osMtime, haveOS := lastOSThemePath, lastOSThemeMTime, haveOSThemeFile
+	candidates := themeCandidates
 	t.Cleanup(func() {
 		lastLoadedPath, lastLoadedMTime, haveFile, Colors = path, mtime, have, colors
 		lastOSThemePath, lastOSThemeMTime, haveOSThemeFile = osPath, osMtime, haveOS
+		themeCandidates = candidates
 	})
 	lastOSThemePath, lastOSThemeMTime, haveOSThemeFile = "", time.Time{}, false
+	themeCandidates = func() []string { return nil }
 }
 
 func writeConfig(t *testing.T, dir, content string) string {
@@ -202,6 +205,9 @@ func TestCheckReload_NoopWithNoConfiguredPath(t *testing.T) {
 
 func writeOSTheme(t *testing.T, dir, content string) string {
 	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
 	path := filepath.Join(dir, "colors.toml")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
@@ -223,7 +229,9 @@ func TestPaletteFromOSTheme_RichFormatUsesNamedShades(t *testing.T) {
 	}
 	want := Palette{
 		Bg: "#0d171f", Primary: "#91b0de", Text: "#c2d9e9", Dim: "#899eac",
-		Subtle: "#5f6468", Border: "#5f6468", BgAlt: "#252e35",
+		// muted (#5f6468) is 3.03:1 on this background: fine for Border,
+		// too faint for Subtle's hint text, so it's lifted to 4.5:1.
+		Subtle: "#79858d", Border: "#5f6468", BgAlt: "#252e35",
 		Success: "#99c2ed", Warning: "#a4cbf7", Danger: "#c79ea9",
 		Accent: "#9dc6e9", Highlight: "#afcfff",
 	}
@@ -275,7 +283,7 @@ func TestPaletteFromOSTheme_MissingBackgroundOrForegroundFails(t *testing.T) {
 func TestCheckReload_PicksUpOSThemeChange(t *testing.T) {
 	saveGlobalState(t)
 	dir := t.TempDir()
-	path := writeOSTheme(t, dir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#111111\"\n")
+	path := writeOSTheme(t, dir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#4080c0\"\n")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -286,7 +294,7 @@ func TestCheckReload_PicksUpOSThemeChange(t *testing.T) {
 	haveOSThemeFile = true
 	Colors = Default
 
-	writeOSTheme(t, dir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#222222\"\n")
+	writeOSTheme(t, dir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#60a0e0\"\n")
 	future := time.Now().Add(time.Minute)
 	if err := os.Chtimes(path, future, future); err != nil {
 		t.Fatal(err)
@@ -295,8 +303,8 @@ func TestCheckReload_PicksUpOSThemeChange(t *testing.T) {
 	if !CheckReload() {
 		t.Fatal("CheckReload() should report a change after the OS theme file is rewritten with a newer mtime")
 	}
-	if Colors.Primary != "#222222" {
-		t.Errorf("Colors.Primary = %v, want #222222", Colors.Primary)
+	if Colors.Primary != "#60a0e0" {
+		t.Errorf("Colors.Primary = %v, want #60a0e0", Colors.Primary)
 	}
 }
 
@@ -304,7 +312,7 @@ func TestCheckReload_NotchOverrideAppliesOnTopOfOSTheme(t *testing.T) {
 	saveGlobalState(t)
 	osDir, confDir := t.TempDir(), t.TempDir()
 
-	osPath := writeOSTheme(t, osDir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#111111\"\n")
+	osPath := writeOSTheme(t, osDir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#4080c0\"\n")
 	osInfo, err := os.Stat(osPath)
 	if err != nil {
 		t.Fatal(err)
@@ -347,6 +355,7 @@ func TestCheckReload_NotchOverrideAppliesOnTopOfOSTheme(t *testing.T) {
 func TestWatchDirs_ReturnsOnlyExistingDirectories(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	if got := watchDirs(); len(got) != 0 {
 		t.Fatalf("watchDirs() = %v, want empty when neither directory exists", got)
@@ -372,6 +381,7 @@ func TestWatchDirs_ReturnsOnlyExistingDirectories(t *testing.T) {
 func TestWatch_ReturnsNilWhenNoWatchableDirectoryExists(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	if ch := Watch(); ch != nil {
 		t.Error("Watch() should return nil when no watchable directory exists")
@@ -381,6 +391,7 @@ func TestWatch_ReturnsNilWhenNoWatchableDirectoryExists(t *testing.T) {
 func TestWatch_FiresOnOSThemeDirectorySwap(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
 	current := filepath.Join(tmp, "aliasos", "current")
 	if err := os.MkdirAll(filepath.Join(current, "theme"), 0o755); err != nil {
@@ -431,7 +442,7 @@ func TestWatch_FiresOnOSThemeDirectorySwap(t *testing.T) {
 func TestCheckReload_OSThemeDeletionFallsBackToDefault(t *testing.T) {
 	saveGlobalState(t)
 	dir := t.TempDir()
-	path := writeOSTheme(t, dir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#111111\"\n")
+	path := writeOSTheme(t, dir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#4080c0\"\n")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +450,7 @@ func TestCheckReload_OSThemeDeletionFallsBackToDefault(t *testing.T) {
 	lastOSThemePath = path
 	lastOSThemeMTime = info.ModTime()
 	haveOSThemeFile = true
-	Colors, _ = paletteFromOSTheme(map[string]string{"background": "#000000", "foreground": "#ffffff", "accent": "#111111"})
+	Colors, _ = paletteFromOSTheme(map[string]string{"background": "#000000", "foreground": "#ffffff", "accent": "#4080c0"})
 
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -450,5 +461,131 @@ func TestCheckReload_OSThemeDeletionFallsBackToDefault(t *testing.T) {
 	}
 	if Colors != Default {
 		t.Errorf("Colors after OS theme deletion = %+v, want Default", Colors)
+	}
+}
+
+// ── aliasOS theme location ───────────────────────────────────────────────────
+
+func TestAliasosThemePaths_StateDirFirstThenConfig(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+
+	got := aliasosThemePaths()
+	want := []string{
+		filepath.Join(tmp, "state", "aliasos", "current", "theme", "colors.toml"),
+		filepath.Join(tmp, "config", "aliasos", "current", "theme", "colors.toml"),
+	}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("aliasosThemePaths() = %v, want %v", got, want)
+	}
+}
+
+func TestAliasosThemePaths_RelativeStateHomeFallsBackToHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", "relative/state")
+
+	got := aliasosThemePaths()
+	want := filepath.Join(home, ".local", "state", "aliasos", "current", "theme", "colors.toml")
+	if len(got) == 0 || got[0] != want {
+		t.Fatalf("aliasosThemePaths()[0] = %v, want %v", got, want)
+	}
+}
+
+func TestAliasosThemePath_PicksFirstExistingCandidate(t *testing.T) {
+	saveGlobalState(t)
+	dir := t.TempDir()
+	newer := filepath.Join(dir, "state", "colors.toml")
+	older := filepath.Join(dir, "config", "colors.toml")
+	themeCandidates = func() []string { return []string{newer, older} }
+
+	if got, _ := aliasosThemePath(); got != newer {
+		t.Errorf("with neither file present, aliasosThemePath() = %v, want the newest layout %v", got, newer)
+	}
+	writeOSTheme(t, filepath.Join(dir, "config"), "background = \"#000000\"\nforeground = \"#ffffff\"\n")
+	if got, _ := aliasosThemePath(); got != older {
+		t.Errorf("with only the old file present, aliasosThemePath() = %v, want %v", got, older)
+	}
+	writeOSTheme(t, filepath.Join(dir, "state"), "background = \"#000000\"\nforeground = \"#ffffff\"\n")
+	if got, _ := aliasosThemePath(); got != newer {
+		t.Errorf("with both present, aliasosThemePath() = %v, want %v", got, newer)
+	}
+}
+
+func TestCheckReload_FollowsThemeMovedToStateDir(t *testing.T) {
+	saveGlobalState(t)
+	dir := t.TempDir()
+	oldDir, newDir := filepath.Join(dir, "config"), filepath.Join(dir, "state")
+	oldPath := writeOSTheme(t, oldDir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#4080c0\"\n")
+	newPath := filepath.Join(newDir, "colors.toml")
+	themeCandidates = func() []string { return []string{newPath, oldPath} }
+
+	info, err := os.Stat(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastOSThemePath, lastOSThemeMTime, haveOSThemeFile = oldPath, info.ModTime(), true
+
+	// An aliasOS update moves the theme: the old file goes, the new one appears.
+	if err := os.Remove(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	writeOSTheme(t, newDir, "background = \"#000000\"\nforeground = \"#ffffff\"\naccent = \"#60a0e0\"\n")
+
+	if !CheckReload() {
+		t.Fatal("CheckReload() should report a change when the theme moves to the state directory")
+	}
+	if lastOSThemePath != newPath {
+		t.Errorf("lastOSThemePath = %v, want %v", lastOSThemePath, newPath)
+	}
+	if Colors.Primary != "#60a0e0" {
+		t.Errorf("Colors.Primary = %v, want #60a0e0 from the moved theme", Colors.Primary)
+	}
+}
+
+// ── Legibility ───────────────────────────────────────────────────────────────
+
+func TestPaletteFromOSTheme_LiftsIllegibleShades(t *testing.T) {
+	// Night City's keys: no light_fg/dark_fg/muted, ANSI colors only. Its
+	// color8 is 3.4:1 on the background, so it must not become Dim.
+	kv := map[string]string{
+		"background": "#0A0C10", "foreground": "#D4E2E4", "accent": "#E8CF45",
+		"color1": "#E8505B", "color2": "#63C98B", "color3": "#E8CF45", "color6": "#4FD6DE",
+		"color8": "#5F6B75", "color12": "#74B8F0",
+	}
+	p, ok := paletteFromOSTheme(kv)
+	if !ok {
+		t.Fatal("paletteFromOSTheme() ok = false, want true")
+	}
+	text := map[string]lipgloss.Color{"Text": p.Text, "Dim": p.Dim, "Subtle": p.Subtle, "Primary": p.Primary,
+		"Accent": p.Accent, "Success": p.Success, "Warning": p.Warning, "Danger": p.Danger, "Highlight": p.Highlight}
+	for name, c := range text {
+		if r := contrastRatio(string(c), string(p.Bg)); r < 4.5 {
+			t.Errorf("%s %v is %.2f:1 on %v, want at least 4.5", name, c, r, p.Bg)
+		}
+	}
+	toSum := func(c lipgloss.Color) int {
+		r, g, b, _ := hexChannels(string(c))
+		return r + g + b
+	}
+	if !(toSum(p.Text) > toSum(p.Dim) && toSum(p.Dim) > toSum(p.Subtle)) {
+		t.Errorf("text > dim > subtle broken: Text=%v Dim=%v Subtle=%v", p.Text, p.Dim, p.Subtle)
+	}
+	if r := contrastRatio(string(p.Border), string(p.Bg)); r < 3 {
+		t.Errorf("Border %v is %.2f:1, want at least 3", p.Border, r)
+	}
+	// Shades that already pass are left exactly as the theme set them.
+	if p.Success != "#63C98B" || p.Danger != "#E8505B" {
+		t.Errorf("legible shades were changed: Success=%v Danger=%v", p.Success, p.Danger)
+	}
+}
+
+func TestContrastRatio_KnownValues(t *testing.T) {
+	if r := contrastRatio("#000000", "#ffffff"); r < 20.99 || r > 21.01 {
+		t.Errorf("black on white = %.3f, want 21", r)
+	}
+	if r := contrastRatio("#C2D9E9", "#899EAC"); r < 1.90 || r > 1.92 {
+		t.Errorf("text on subtle = %.3f, want 1.91", r)
 	}
 }
