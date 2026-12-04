@@ -251,8 +251,9 @@ func (d *DB) StopEntry(id int64) error {
 
 // AddEntry inserts an entry that started at start, with notes. With a nil
 // end it's a running timer: any running entry stops at start, in the same
-// transaction, so no time is counted twice and two processes starting
-// timers at once can't leave two running. A start before the running
+// transaction, so no time is counted twice and two AddEntry calls at
+// once can't leave two running. (The TUI still stops and starts in two
+// steps; it moves to AddEntry with its redesign, ALI-2616.) A start before the running
 // entry's own start is ErrRunningStartedLater.
 func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end *time.Time) (*model.Entry, error) {
 	tx, err := d.sql.Begin()
