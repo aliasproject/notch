@@ -56,8 +56,8 @@ var (
 
 // ApplyBilling sets e's invoiced and/or paid state (nil leaves a field as
 // it is) by the TUI's rules, or returns an error and leaves e unchanged:
-// un-invoicing also clears paid, paid needs invoiced, and a running entry
-// can't become invoiced or paid.
+// un-invoicing also clears paid, paid needs invoiced, and a running
+// entry's invoiced state can't change, nor can it become paid.
 func ApplyBilling(e *Entry, invoiced, paid *bool) error {
 	inv, pd := e.Invoiced, e.Paid
 	if invoiced != nil {
@@ -72,7 +72,8 @@ func ApplyBilling(e *Entry, invoiced, paid *bool) error {
 	if pd && !inv {
 		return ErrPaidNotInvoiced
 	}
-	if e.IsRunning() && ((inv && !e.Invoiced) || (pd && !e.Paid)) {
+	// Like the TUI, which won't toggle invoiced on a running timer either way.
+	if e.IsRunning() && (inv != e.Invoiced || (pd && !e.Paid)) {
 		return ErrRunningBilled
 	}
 	e.Invoiced, e.Paid = inv, pd

@@ -112,7 +112,7 @@ func TestApplyBilling(t *testing.T) {
 		{"clear paid", false, state{true, true}, nil, &no, state{true, false}, nil},
 		{"nothing given", false, state{true, true}, nil, nil, state{true, true}, nil},
 		{"invoice a running entry", true, state{}, &yes, nil, state{}, ErrRunningBilled},
-		{"un-invoice a running entry", true, state{true, false}, &no, nil, state{}, nil},
+		{"un-invoice a running entry", true, state{true, false}, &no, nil, state{true, false}, ErrRunningBilled},
 		{"re-invoice an invoiced running entry", true, state{true, false}, &yes, nil, state{true, false}, nil},
 	}
 	for _, c := range cases {

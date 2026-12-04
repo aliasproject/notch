@@ -304,12 +304,7 @@ func (d *DB) DeleteTaskEntries(projectID int64, task string) (int64, error) {
 // and returns how many entries changed. If the target pairing already
 // has entries, the two simply merge into one ListRecentTasks row.
 func (d *DB) UpdateTaskEntries(fromProjectID int64, fromTask string, toProjectID int64, toTask string) (int64, error) {
-	res, err := d.sql.Exec(`UPDATE entries SET project_id=?, task=? WHERE project_id=? AND task=?`,
-		toProjectID, toTask, fromProjectID, fromTask)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return d.EditTaskEntries(fromProjectID, fromTask, toProjectID, toTask, nil, nil)
 }
 
 func (d *DB) GetRunningEntry() (*model.Entry, error) {

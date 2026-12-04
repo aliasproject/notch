@@ -506,7 +506,7 @@ func runStop(args []string) {
 // replaces the notes (so --notes "" clears them).
 //
 // A whole task (--from-project with --from-task): renames and/or re-files
-// every entry of that pairing (db.UpdateTaskEntries), merging into an
+// every entry of that pairing (db.EditTaskEntries), merging into an
 // existing pairing if the result matches one. Only --task/--client-name/
 // --project-name apply there; per-entry fields (--start/--end/--notes)
 // are rejected.
@@ -515,7 +515,10 @@ func runStop(args []string) {
 // rules (model.ApplyBilling): un-invoicing also clears paid, paid needs
 // invoiced, and a running timer can't be invoiced or paid. A rejected
 // edit changes nothing: one entry is written once, and a whole task in
-// one transaction (db.EditTaskEntries). -json prints the result: the
+// one transaction (db.EditTaskEntries). The one exception: a timer
+// started in the task by another process between the check and the
+// transaction can leave a client or project that --client-name or
+// --project-name created. -json prints the result: the
 // entry, or every entry of the resulting task (including entries a
 // rename merged it into).
 func runEdit(args []string) {
@@ -537,7 +540,11 @@ func runEdit(args []string) {
 	// Go's flag package stops at the first non-flag, so "--invoiced false"
 	// would set invoiced and silently drop every flag after "false".
 	if fs.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "error: unexpected argument %q -- write true/false flags as --invoiced=false\n", fs.Arg(0))
+		if a := fs.Arg(0); a == "true" || a == "false" {
+			fmt.Fprintf(os.Stderr, "error: unexpected argument %q -- write true/false flags as --invoiced=%s\n", a, a)
+		} else {
+			fmt.Fprintf(os.Stderr, "error: unexpected argument %q -- quote values with spaces\n", a)
+		}
 		os.Exit(1)
 	}
 
@@ -614,9 +621,11 @@ func runEdit(args []string) {
 			fmt.Fprintf(os.Stderr, "error: no entries for project %d with task %q\n", *fromProject, *fromTask)
 			os.Exit(1)
 		}
-		for _, e := range entries {
-			if err := model.ApplyBilling(e, setInvoiced, setPaid); err != nil {
-				billingErr(err)
+		if setInvoiced != nil || setPaid != nil {
+			for _, e := range entries {
+				if err := model.ApplyBilling(e, setInvoiced, setPaid); err != nil {
+					billingErr(err)
+				}
 			}
 		}
 		toProject := *fromProject
@@ -721,8 +730,12 @@ func runEdit(args []string) {
 	}
 	// After --end, so an entry stopped by this same edit can be invoiced.
 	// UpdateEntry below writes the result with everything else, once.
-	if err := model.ApplyBilling(target, setInvoiced, setPaid); err != nil {
-		billingErr(err)
+	// Only when given: older versions could store paid without invoiced,
+	// and such an entry must stay editable for its other fields.
+	if setInvoiced != nil || setPaid != nil {
+		if err := model.ApplyBilling(target, setInvoiced, setPaid); err != nil {
+			billingErr(err)
+		}
 	}
 	// Only now: resolveProject may create a client and project, which a
 	// rejected edit would otherwise leave behind.

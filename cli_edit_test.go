@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -217,5 +218,46 @@ func TestEditBilling_RunningEntry(t *testing.T) {
 	}
 	if !e.Invoiced || e.EndTime == "" {
 		t.Fatalf("-json = %+v, want stopped and invoiced", e)
+	}
+}
+
+// Older versions could store paid without invoiced. Such an entry must
+// stay editable for its other fields; only a billing flag applies the rules.
+func TestEdit_LegacyPaidNotInvoicedStaysEditable(t *testing.T) {
+	path, _ := seedTask(t, 1)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := raw.Exec(`UPDATE entries SET paid=1, invoiced=0 WHERE id=1`); err != nil {
+		t.Fatalf("seed legacy state: %v", err)
+	}
+	raw.Close()
+
+	if _, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--task", "renamed"); !ok {
+		t.Fatalf("rename one entry: %s", stderr)
+	}
+	if _, stderr, ok := notchCLI(t, path, "edit", "--from-project", "1", "--from-task", "renamed", "--task", "again"); !ok {
+		t.Fatalf("rename the task: %s", stderr)
+	}
+	// Un-invoicing clears the stray paid, as in the TUI.
+	stdout, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--invoiced=false", "-json")
+	if !ok {
+		t.Fatalf("--invoiced=false: %s", stderr)
+	}
+	var e entryOutput
+	if err := json.Unmarshal([]byte(stdout), &e); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if e.Invoiced || e.Paid {
+		t.Fatalf("-json = %+v, want neither invoiced nor paid", e)
+	}
+}
+
+func TestEdit_UnexpectedArgumentHint(t *testing.T) {
+	path, _ := seedTask(t, 1)
+	_, stderr, _ := notchCLI(t, path, "edit", "--id", "1", "--task", "Fix", "login")
+	if !strings.Contains(stderr, `unexpected argument "login" -- quote values with spaces`) {
+		t.Errorf("stderr = %q, want the quoting hint", stderr)
 	}
 }
