@@ -1236,3 +1236,22 @@ func TestConfirms_NKeeps(t *testing.T) {
 		t.Error("n deleted the client")
 	}
 }
+
+// "Acme" picks Acme over acme in the Project form too.
+func TestProjectsForm_ExactCaseWinsOverOtherCase(t *testing.T) {
+	d := newTestDB(t)
+	upper, _ := d.CreateClient("Acme", 0)
+	lower, _ := d.CreateClient("acme", 0)
+	clients, _ := d.ListClients()
+	for typed, want := range map[string]int64{"Acme": upper.ID, "acme": lower.ID} {
+		m := ProjectsModel{db: d, clients: clients, width: 100, height: 30}
+		m, _ = m.updateList(runeKey('n'))
+		for _, r := range typed {
+			m, _ = m.updateForm(runeKey(r))
+		}
+		m, _ = m.updateForm(tea.KeyMsg{Type: tea.KeyTab})
+		if m.clientID != want {
+			t.Errorf("typed %q: client %d, want %d", typed, m.clientID, want)
+		}
+	}
+}

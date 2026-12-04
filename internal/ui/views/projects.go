@@ -454,17 +454,19 @@ func (m *ProjectsModel) resolveClientID() error {
 func (m *ProjectsModel) rebuildClientMatches() {
 	typed := strings.TrimSpace(m.inputs[projFieldClient].Value())
 	query := strings.ToLower(typed)
-	m.clientMatches = nil
+	// An exact name goes first, so it's what tab and enter take: "Acme"
+	// stays Acme, not "ACME Corp", which sorts before it, nor "acme".
+	var exacts, rest []dropdownItem
+	var names []string
 	for _, c := range m.clients {
 		switch {
 		case typed != "" && strings.EqualFold(c.Name, typed):
-			// An exact name goes first, so it's what tab and enter take:
-			// "Acme" stays Acme, not "ACME Corp", which sorts before it.
-			m.clientMatches = append([]dropdownItem{{id: c.ID, label: c.Name}}, m.clientMatches...)
+			exacts, names = append(exacts, dropdownItem{id: c.ID, label: c.Name}), append(names, c.Name)
 		case query == "" || strings.Contains(strings.ToLower(c.Name), query):
-			m.clientMatches = append(m.clientMatches, dropdownItem{id: c.ID, label: c.Name})
+			rest = append(rest, dropdownItem{id: c.ID, label: c.Name})
 		}
 	}
+	m.clientMatches = exactFirst(exacts, names, typed, rest)
 	if m.clientSel >= len(m.clientMatches) {
 		m.clientSel = 0
 	}

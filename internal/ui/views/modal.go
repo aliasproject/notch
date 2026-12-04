@@ -339,13 +339,14 @@ func stripInput(ti textinput.Model, w int) string {
 	// The width is only known here, but the input scrolled by the width it
 	// had when typed into, so its window may not hold the cursor at this
 	// one. Recompute it, on this copy: a window ending at the text's end,
-	// or starting at the cursor when the cursor is left of that. The
-	// cursor and the text by it always show.
+	// or, when the cursor is left of that, one starting a quarter of the
+	// strip before the cursor, so there's text to read on both sides.
 	pos := ti.Position()
 	ti.Width = 0
 	ti.CursorEnd()
 	ti.Width = max(1, w-3)
 	ti.CursorEnd()
+	ti.SetCursor(max(0, pos-ti.Width/4))
 	ti.SetCursor(pos)
 	v := trimTrailingUnstyledPad(ti.View())
 	if ansi.StringWidth(v) > w-1 {

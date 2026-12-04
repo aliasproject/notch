@@ -218,17 +218,18 @@ func sameTime(a, b *time.Time) bool {
 func (f *timerForm) rebuildClientMatches() {
 	typed := strings.TrimSpace(f.inputs[fieldClient].Value())
 	query := strings.ToLower(typed)
-	f.clientMatches = nil
-	exact := false
+	var exacts, rest []dropdownItem
+	var names []string
 	for _, c := range f.allClients {
 		switch {
 		case typed != "" && strings.EqualFold(c.Name, typed):
-			exact = true
-			f.clientMatches = append([]dropdownItem{{id: c.ID, label: c.Name}}, f.clientMatches...)
+			exacts, names = append(exacts, dropdownItem{id: c.ID, label: c.Name}), append(names, c.Name)
 		case query == "" || strings.Contains(strings.ToLower(c.Name), query):
-			f.clientMatches = append(f.clientMatches, dropdownItem{id: c.ID, label: c.Name})
+			rest = append(rest, dropdownItem{id: c.ID, label: c.Name})
 		}
 	}
+	exact := len(exacts) > 0
+	f.clientMatches = exactFirst(exacts, names, typed, rest)
 	if typed != "" && !exact {
 		f.clientMatches = append(f.clientMatches, dropdownItem{id: 0, label: fmt.Sprintf("+ Create “%s”", typed)})
 	}
@@ -236,6 +237,25 @@ func (f *timerForm) rebuildClientMatches() {
 	if f.clientSel >= len(f.clientMatches) {
 		f.clientSel = 0
 	}
+}
+
+// exactFirst lists the suggestions for typed: exacts (the items whose
+// names, in names, equal typed ignoring case) first, the one in typed's
+// own case before the rest of them, so "Acme" picks Acme over acme; then
+// rest, the other matches.
+func exactFirst(exacts []dropdownItem, names []string, typed string, rest []dropdownItem) []dropdownItem {
+	out := make([]dropdownItem, 0, len(exacts)+len(rest))
+	for i, n := range names {
+		if n == typed {
+			out = append(out, exacts[i])
+		}
+	}
+	for i, n := range names {
+		if n != typed {
+			out = append(out, exacts[i])
+		}
+	}
+	return append(out, rest...)
 }
 
 // rebuildProjectMatches lists the projects whose names hold the typed
@@ -261,6 +281,8 @@ func (f *timerForm) rebuildProjectMatches() {
 		}
 		newClient = clientID == 0
 	}
+	var exacts, rest []dropdownItem
+	var names []string
 	for _, p := range f.allProjects {
 		if newClient || (clientID != 0 && p.ClientID != clientID) {
 			continue
@@ -273,11 +295,12 @@ func (f *timerForm) rebuildProjectMatches() {
 		case typed != "" && strings.EqualFold(p.Name, typed):
 			exact = true
 			exactN++
-			f.projectMatches = append([]dropdownItem{{id: p.ID, label: label}}, f.projectMatches...)
+			exacts, names = append(exacts, dropdownItem{id: p.ID, label: label}), append(names, p.Name)
 		case query == "" || strings.Contains(strings.ToLower(p.Name), query):
-			f.projectMatches = append(f.projectMatches, dropdownItem{id: p.ID, label: label})
+			rest = append(rest, dropdownItem{id: p.ID, label: label})
 		}
 	}
+	f.projectMatches = exactFirst(exacts, names, typed, rest)
 	if typed != "" && !exact {
 		f.projectMatches = append(f.projectMatches, dropdownItem{id: 0, label: fmt.Sprintf("+ Create “%s”", typed)})
 	}

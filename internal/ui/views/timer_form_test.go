@@ -1469,3 +1469,33 @@ func TestSaveEditEntry_WhitespaceIsNotAChange(t *testing.T) {
 		t.Errorf("stored = %+v, want the other edits kept and paid saved", s)
 	}
 }
+
+// With the cursor left of the end on a narrow strip, the window starts a
+// little before it, so the text being typed into has context on its left.
+func TestStripInput_ContextLeftOfTheCursor(t *testing.T) {
+	f := newTimerForm(nil, nil)
+	typeInto(&f, "Draft the onboarding emails for the spring launch ENDMARK")
+	updateTimerFormFields(&f, tea.KeyMsg{Type: tea.KeyHome})
+	// Onto "onboarding", left of the window that ends at the text's end.
+	for range 12 {
+		updateTimerFormFields(&f, tea.KeyMsg{Type: tea.KeyRight})
+	}
+	v := ansi.Strip(strings.Join(f.view(60, 18, "Save & start"), "\n"))
+	if !strings.Contains(v, "the onb") || !strings.Contains(v, "emails for the") {
+		t.Errorf("want text on both sides of the cursor:\n%s", v)
+	}
+}
+
+// "Acme" picks Acme over acme: the exact case first, then any case.
+func TestTimerForm_ExactCaseWinsOverOtherCase(t *testing.T) {
+	clients := []*model.Client{mkClient(1, "Acme", 0), mkClient(2, "acme", 0)}
+	for typed, want := range map[string]int64{"Acme": 1, "acme": 2, "ACME": 1} {
+		f := newTimerForm(clients, nil)
+		f.focusField(fieldClient)
+		typeInto(&f, typed)
+		updateTimerFormFields(&f, keyTab)
+		if f.clientID != want {
+			t.Errorf("typed %q: client %d, want %d", typed, f.clientID, want)
+		}
+	}
+}
