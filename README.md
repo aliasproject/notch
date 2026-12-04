@@ -221,7 +221,7 @@ That rewrites the generated files (marked as generated; never edit them by hand)
 | `t` / `w` / `m` / `a` | Range: today, this week, this month, all time |
 | `y`       | Range: yesterday                                   |
 | `f`       | Range: custom dates                                |
-| `enter`   | Under 120 columns: open the selected entry's details |
+| `enter`   | Compact layout (under 120 columns, or under 23 rows): open the selected entry's details |
 | `esc`     | Cancel / back                                      |
 
 ### New / Edit timer form

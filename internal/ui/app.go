@@ -491,7 +491,10 @@ func (m AppModel) renderBottomBar() string {
 	case m.statusMsg != "":
 		msg = paint(truncateStr("✓ "+m.statusMsg, inner), appColorGreen, bg, false)
 	}
-	room := inner - lipgloss.Width(msg) - theme.KeyGap
+	room := inner
+	if msg != "" {
+		room -= lipgloss.Width(msg) + theme.KeyGap
+	}
 
 	// q quit comes last, so it's the first key dropped when the line is
 	// short.

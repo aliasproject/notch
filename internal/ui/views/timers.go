@@ -792,6 +792,7 @@ func (m *TimersModel) setRange(p timersPreset, from, to string) {
 	m.fromInput.SetValue(from)
 	m.toInput.SetValue(to)
 	m.cursor, m.offset = 0, 0
+	m.detailOpen = false // it would reopen on the new range's first entry
 	m.recomputeFiltered()
 }
 
@@ -1279,23 +1280,21 @@ func (m TimersModel) submitForm() (TimersModel, tea.Cmd) {
 			if err := m.db.StopAllRunning(); err != nil {
 				return ErrMsg(err.Error())
 			}
-			if resolvedProjectID > 0 {
-				if _, err := m.db.StartEntry(resolvedProjectID, v.task); err != nil {
-					return ErrMsg(err.Error())
-				}
-			} else {
+			if resolvedProjectID <= 0 {
 				// No project — start with a placeholder project
 				pid, err := m.db.EnsureUncategorizedProject()
 				if err != nil {
 					return ErrMsg(err.Error())
 				}
-				if _, err := m.db.StartEntry(pid, v.task); err != nil {
-					return ErrMsg(err.Error())
-				}
+				resolvedProjectID = pid
+			}
+			started, err := m.db.StartEntry(resolvedProjectID, v.task)
+			if err != nil {
+				return ErrMsg(err.Error())
 			}
 			return tea.BatchMsg{
 				func() tea.Msg { return RunningChangedMsg{} },
-				func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+				func() tea.Msg { return timerStartedMsg{entries: mustLoadEntries(m.db), id: started.ID} },
 				func() tea.Msg { return loadProjectsData(m.db)() },
 				func() tea.Msg { return loadClientsCmd(m.db)() },
 				func() tea.Msg { return StatusMsg("Timer started") },

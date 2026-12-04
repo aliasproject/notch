@@ -566,6 +566,24 @@ func TestRenderBottomBar_Quit(t *testing.T) {
 	}
 }
 
+// With no message, every chip that fits is shown: the key gap is only
+// kept between the keys and a message.
+func TestRenderBottomBar_NoMessageNoGap(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	m.err, m.statusMsg = "", ""
+	need := 0
+	for i, h := range append(m.activeViewHelp(), views.Hotkey{Key: "q", Label: "quit"}) {
+		if i > 0 {
+			need += len(hotkeySep)
+		}
+		need += hotkeyChipWidth(h)
+	}
+	m.width = need + 2*theme.Margin // every key, exactly
+	if line := plainText(m.renderBottomBar()); !strings.Contains(line, "q  quit") {
+		t.Errorf("at %d columns the keys fit exactly, but q quit was dropped: %q", m.width, line)
+	}
+}
+
 // Switching tabs closes the compact layout's details.
 func TestTabSwitch_ClosesDetails(t *testing.T) {
 	m := sampleApp(t, 90, 32)

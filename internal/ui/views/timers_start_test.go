@@ -84,3 +84,33 @@ func TestStart_SelectsNewEntryDespiteEarlierReload(t *testing.T) {
 		}
 	}
 }
+
+// A timer started from the new-timer form is selected, like one started
+// with r or space.
+func TestStart_FormSelectsNewEntry(t *testing.T) {
+	m := startRaceTimers(t)
+	m, _ = m.Update(runeKey('n'))
+	m.form.inputs[fieldTask].SetValue("from the form")
+	m.form.inputs[fieldClient].SetValue("Acme")
+	m.form.inputs[fieldProject].SetValue("Web")
+	m, cmd := m.submitForm()
+	m = feed(m, cmd)
+	if e := m.selectedEntry(); e == nil || !e.IsRunning() || e.Task != "from the form" {
+		t.Errorf("after starting from the form, the cursor is on %+v, want the new running entry", e)
+	}
+}
+
+// Changing the range closes the compact details, which would otherwise
+// reopen on the new range's first entry.
+func TestSetRange_ClosesDetails(t *testing.T) {
+	m := startRaceTimers(t)
+	m.SetSize(90, 28)
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.detailOpen {
+		t.Fatal("setup: enter should open the details")
+	}
+	m, _ = m.Update(runeKey('t'))
+	if m.detailOpen {
+		t.Error("a range key should close the details")
+	}
+}
