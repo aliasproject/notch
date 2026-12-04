@@ -427,10 +427,16 @@ func checkName(s, flagName string) string {
 	if s == "" {
 		exitf("error: %s can't be empty", flagName)
 	}
-	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+	if strings.IndexFunc(s, isLineBreakOrControl) >= 0 {
 		exitf("error: %s can't contain tabs or line breaks", flagName)
 	}
 	return s
+}
+
+// isLineBreakOrControl reports a control character (tab, newline and the
+// like) or a Unicode line or paragraph separator, U+2028 and U+2029.
+func isLineBreakOrControl(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
 }
 
 func checkRate(s string) float64 {
