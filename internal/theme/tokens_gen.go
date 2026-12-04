@@ -13,7 +13,9 @@ var Default = Palette{
 	Accent: "#9DC6E9",
 	// Paid status, the running pill. Aether's green.
 	Success: "#99C2ED",
-	// Invoiced status, section titles and day headers. Aether's yellow.
+	// Section titles and invoiced status in Reports, and the unbilled total in
+	// the Timers hero. (The Timers list draws invoiced in accent and day headers
+	// in primary.) Aether's yellow.
 	Warning: "#A4CBF7",
 	// Delete actions and confirm borders, field errors. Aether's red; the only
 	// warm hue.
@@ -73,3 +75,38 @@ const WideMin = 120
 // DetailWidth (tui-detail-width). TUI: the entry detail pane's width, borders
 // included, beside the Timers list in the wide layout.
 const DetailWidth = 42
+
+// DetailLabel (tui-detail-label). TUI: the label column in the entry detail
+// pane (Task, Client, Duration…).
+const DetailLabel = 10
+
+// DetailNoteRows (tui-detail-note-rows). TUI: the most rows an entry's notes
+// take in the detail pane; longer notes end in an ellipsis.
+const DetailNoteRows = 3
+
+// ColDuration (tui-col-duration). TUI: the Timers list's DURATION column,
+// right-aligned, in cells.
+const ColDuration = 10
+
+// ColGap (tui-col-gap). TUI: the gap between the Timers list's DURATION and
+// STATUS columns.
+const ColGap = 2
+
+// ColStatus (tui-col-status). TUI: the Timers list's STATUS column in the
+// wide layout, room for its longest value (◐ invoiced). The compact layout
+// gives STATUS 5/12 of the flexible width, never less than this.
+const ColStatus = 12
+
+// ColEarned (tui-col-earned). TUI: the Timers list's EARNED column,
+// right-aligned, in cells.
+const ColEarned = 10
+
+// HeroRows (tui-hero-rows). TUI: rows the wide Timers hero takes, borders
+// included: four rows for the label, task, place and meta line beside three
+// rows of block digits.
+const HeroRows = 6
+
+// HeroRowsCompact (tui-hero-rows-compact). TUI: rows the compact Timers hero
+// takes, borders included: the task and elapsed time, then the place and
+// today's total.
+const HeroRowsCompact = 4

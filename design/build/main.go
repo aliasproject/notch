@@ -321,6 +321,14 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		{"tui-margin", "Margin"},
 		{"tui-wide", "WideMin"},
 		{"tui-detail-width", "DetailWidth"},
+		{"tui-detail-label", "DetailLabel"},
+		{"tui-detail-note-rows", "DetailNoteRows"},
+		{"tui-col-duration", "ColDuration"},
+		{"tui-col-gap", "ColGap"},
+		{"tui-col-status", "ColStatus"},
+		{"tui-col-earned", "ColEarned"},
+		{"tui-hero-rows", "HeroRows"},
+		{"tui-hero-rows-compact", "HeroRowsCompact"},
 	} {
 		v, err := integer(t.Spacing, c.token)
 		if err != nil {
@@ -338,6 +346,8 @@ func renderLayout(t *Tokens) ([]byte, error) {
 	for _, c := range []struct{ token, name string }{
 		{"tui-max-width", "MaxContentWidth"},
 		{"tui-chrome-rows", "ChromeRows"},
+		{"tui-min-width", "MinWidth"},
+		{"tui-min-height", "MinHeight"},
 	} {
 		v, err := integer(t.Spacing, c.token)
 		if err != nil {
