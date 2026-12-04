@@ -178,6 +178,7 @@ func applyOverridesTo(base Palette, path string) Palette {
 	}
 	defer f.Close()
 
+	set := map[string]bool{}
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -195,7 +196,14 @@ func applyOverridesTo(base Palette, path string) Palette {
 		}
 		if ptr := p.fieldPtr(key); ptr != nil {
 			*ptr = lipgloss.Color(val)
+			set[key] = true
 		}
+	}
+	// The backdrop follows the theme: a theme.conf that changes bg or
+	// border without its own backdrop gets one mixed from them, as every
+	// other theme's is, rather than keeping the base's.
+	if !set["backdrop"] && (set["bg"] || set["border"]) {
+		p.Backdrop = blend(string(p.Bg), string(p.Border), 0.6)
 	}
 
 	return p

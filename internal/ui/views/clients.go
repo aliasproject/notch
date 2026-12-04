@@ -214,7 +214,8 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 		return m, nil
 	case msg.Type == tea.KeyEnter, msg.String() == " ":
 		del = m.deleteFocused
-	case key.Matches(msg, formKeys.Cancel):
+	case key.Matches(msg, formKeys.Cancel), msg.String() == "n", msg.String() == "N":
+		// esc and n keep it, in every tab's confirm.
 	default:
 		return m, nil
 	}
@@ -222,8 +223,12 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 	if !del {
 		return m, nil
 	}
-	if m.clientByID(m.deleteID) == nil {
-		return m, ErrCmd(errClientGone)
+	// Checked in the database, not the loaded list: it may be gone
+	// already, and deleting nothing would still say "deleted".
+	if _, err := m.db.GetClient(m.deleteID); errors.Is(err, db.ErrNotFound) {
+		return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errClientGone))
+	} else if err != nil {
+		return m, ErrCmd(fmt.Sprintf("delete client: %v", err))
 	}
 	if err := m.db.DeleteClient(m.deleteID); err != nil {
 		return m, ErrCmd(fmt.Sprintf("delete client: %v", err))

@@ -1376,3 +1376,96 @@ func TestEditEntry_NoQuickAdd(t *testing.T) {
 		t.Errorf("task %q, client %q; want the task kept and no client", v.task, v.clientName)
 	}
 }
+
+// On a narrow terminal the strip is narrower than the input's starting
+// width; the text by the cursor must still show as you type and move.
+func TestStripInput_CursorStaysVisibleWhenNarrow(t *testing.T) {
+	f := newTimerForm(nil, nil)
+	long := "Draft the onboarding emails for the spring launch ENDMARK"
+	typeInto(&f, long)
+	view := func() string { return ansi.Strip(strings.Join(f.view(60, 18, "Save & start"), "\n")) }
+	if v := view(); !strings.Contains(v, "ENDMARK") {
+		t.Errorf("typing at the end of a long task hides it:\n%s", v)
+	}
+	updateTimerFormFields(&f, tea.KeyMsg{Type: tea.KeyHome})
+	if v := view(); !strings.Contains(v, "Draft the") {
+		t.Errorf("home should show the start:\n%s", v)
+	}
+	for range 30 {
+		updateTimerFormFields(&f, tea.KeyMsg{Type: tea.KeyRight})
+	}
+	// The cursor is at "spring"; the window must hold the text by it.
+	if v := view(); !strings.Contains(v, "for the s") {
+		t.Errorf("the text by the cursor is hidden:\n%s", v)
+	}
+}
+
+func billingEntry(t *testing.T, invoiced, paid bool) (*db.DB, *model.Entry) {
+	t.Helper()
+	d := newTestDB(t)
+	start := time.Now().Add(-2 * time.Hour)
+	e, _ := d.AddEntry(mustUncategorized(t, d), "t", "", start, ptrTime(start.Add(time.Hour)))
+	s := storedEntry(t, d, e.ID)
+	s.Invoiced, s.Paid = invoiced, paid
+	if err := d.UpdateEntry(s); err != nil {
+		t.Fatal(err)
+	}
+	return d, s
+}
+
+// Invoiced and paid are one unit in the merge: a change to either here and
+// either elsewhere can't land as paid but not invoiced.
+func TestSaveEditEntry_BillingIsOneUnit(t *testing.T) {
+	t.Run("paid here, un-invoiced elsewhere", func(t *testing.T) {
+		d, e := billingEntry(t, true, false)
+		_, v := editValues(t, d, e.ID, func(f *timerForm) { f.paid = true })
+		s := storedEntry(t, d, e.ID)
+		s.Invoiced = false
+		d.UpdateEntry(s)
+		if err := saveEditEntry(d, e.ID, v); !errors.Is(err, errEditStale) {
+			t.Errorf("err = %v, want %v", err, errEditStale)
+		}
+		if s := storedEntry(t, d, e.ID); s.Paid {
+			t.Error("stored paid without invoiced")
+		}
+	})
+	t.Run("un-invoiced here, paid elsewhere", func(t *testing.T) {
+		d, e := billingEntry(t, true, false)
+		_, v := editValues(t, d, e.ID, func(f *timerForm) { f.invoiced = false })
+		s := storedEntry(t, d, e.ID)
+		s.Paid = true
+		d.UpdateEntry(s)
+		if err := saveEditEntry(d, e.ID, v); !errors.Is(err, errEditStale) {
+			t.Errorf("err = %v, want %v", err, errEditStale)
+		}
+		if s := storedEntry(t, d, e.ID); s.Paid && !s.Invoiced {
+			t.Error("stored paid without invoiced")
+		}
+	})
+	t.Run("the merged entry keeps the billing rules", func(t *testing.T) {
+		d, e := billingEntry(t, false, false)
+		_, v := editValues(t, d, e.ID, nil)
+		v.paid = true // paid without invoiced, which the form never sends
+		if err := saveEditEntry(d, e.ID, v); !errors.Is(err, errEditStale) {
+			t.Errorf("err = %v, want %v", err, errEditStale)
+		}
+	})
+}
+
+// The form trims what it reads; stored text with stray spaces isn't a
+// change, so a change elsewhere to it doesn't make the save stale.
+func TestSaveEditEntry_WhitespaceIsNotAChange(t *testing.T) {
+	d := newTestDB(t)
+	start := time.Now().Add(-2 * time.Hour)
+	e, _ := d.AddEntry(mustUncategorized(t, d), " Logo ", " notes ", start, ptrTime(start.Add(time.Hour)))
+	_, v := editValues(t, d, e.ID, func(f *timerForm) { f.paid, f.invoiced = true, true })
+	s := storedEntry(t, d, e.ID)
+	s.Task, s.Notes = "Logo, renamed elsewhere", "notes, edited elsewhere"
+	d.UpdateEntry(s)
+	if err := saveEditEntry(d, e.ID, v); err != nil {
+		t.Fatalf("err = %v, want the billing saved", err)
+	}
+	if s := storedEntry(t, d, e.ID); s.Task != "Logo, renamed elsewhere" || s.Notes != "notes, edited elsewhere" || !s.Paid {
+		t.Errorf("stored = %+v, want the other edits kept and paid saved", s)
+	}
+}

@@ -622,7 +622,8 @@ func (m TimersModel) updateConfirm(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 	switch {
 	case msg.String() == "y", msg.String() == "Y":
 		del = true
-	case key.Matches(msg, timersKeys.Cancel):
+	case key.Matches(msg, timersKeys.Cancel), msg.String() == "n", msg.String() == "N":
+		// esc and n keep it, in every tab's confirm.
 	case msg.Type == tea.KeyTab, msg.Type == tea.KeyShiftTab, msg.Type == tea.KeyLeft, msg.Type == tea.KeyRight:
 		m.deleteFocused = !m.deleteFocused
 		return m, nil

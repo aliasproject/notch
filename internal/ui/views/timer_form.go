@@ -762,14 +762,21 @@ func saveEditEntry(database *db.DB, entryID int64, v timerFormValues) error {
 		return errEditGone
 	}
 	o, now := v.orig, snapshotOf(target)
-	taskCh, notesCh := v.task != o.task, v.notes != o.notes
+	// The form trims what it reads, so the stored text is trimmed to
+	// compare: whitespace alone isn't a change.
+	taskCh := v.task != strings.TrimSpace(o.task)
+	notesCh := v.notes != strings.TrimSpace(o.notes)
 	projectCh := v.projectID != o.projectID
 	startCh, endCh := !v.start.Equal(o.start), !sameTime(v.end, o.end)
-	invoicedCh, paidCh := v.invoiced != o.invoiced, v.paid != o.paid
+	// Invoiced and paid are one unit: paid needs invoiced, so a change to
+	// either here and either elsewhere could merge into paid but not
+	// invoiced.
+	billingCh := v.invoiced != o.invoiced || v.paid != o.paid
+	billingElsewhere := now.invoiced != o.invoiced || now.paid != o.paid
 	if (taskCh && now.task != o.task) || (notesCh && now.notes != o.notes) ||
 		(projectCh && now.projectID != o.projectID) ||
 		(startCh && !now.start.Equal(o.start)) || (endCh && !sameTime(now.end, o.end)) ||
-		(invoicedCh && now.invoiced != o.invoiced) || (paidCh && now.paid != o.paid) {
+		(billingCh && billingElsewhere) {
 		return errEditStale
 	}
 	if taskCh {
@@ -784,14 +791,15 @@ func saveEditEntry(database *db.DB, entryID int64, v timerFormValues) error {
 	if endCh {
 		target.EndTime = v.end
 	}
-	if invoicedCh {
-		target.Invoiced = v.invoiced
-	}
-	if paidCh {
-		target.Paid = v.paid
-	}
 	if target.EndTime != nil && target.EndTime.Before(target.StartTime) {
 		return errEditStale
+	}
+	// The merged entry, times first, must keep the billing rules (paid
+	// needs invoiced; a running timer can't be billed).
+	if billingCh {
+		if err := model.ApplyBilling(target, &v.invoiced, &v.paid); err != nil {
+			return errEditStale
+		}
 	}
 	if projectCh {
 		projectID, err := database.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)

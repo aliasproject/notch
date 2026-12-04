@@ -335,7 +335,18 @@ func stripInput(ti textinput.Model, w int) string {
 	ti.Cursor.TextStyle = lipgloss.NewStyle().Foreground(cText).Background(cBgAlt)
 	// textinput draws Width cells plus one for a cursor at the end, and the
 	// strip keeps a cell of padding on its left.
+	//
+	// The width is only known here, but the input scrolled by the width it
+	// had when typed into, so its window may not hold the cursor at this
+	// one. Recompute it, on this copy: a window ending at the text's end,
+	// or starting at the cursor when the cursor is left of that. The
+	// cursor and the text by it always show.
+	pos := ti.Position()
+	ti.Width = 0
+	ti.CursorEnd()
 	ti.Width = max(1, w-3)
+	ti.CursorEnd()
+	ti.SetCursor(pos)
 	v := trimTrailingUnstyledPad(ti.View())
 	if ansi.StringWidth(v) > w-1 {
 		v = ansi.Truncate(v, w-1, "")

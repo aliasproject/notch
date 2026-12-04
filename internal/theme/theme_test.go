@@ -632,3 +632,22 @@ func TestCheckReload_ReturnsToStateDirAfterSwapWindow(t *testing.T) {
 		t.Errorf("Colors.Primary = %v, want #60a0e0 from the state theme", Colors.Primary)
 	}
 }
+
+// A theme.conf that changes bg (or border) without a backdrop gets one
+// mixed from them, like every other theme, not the default's: a light bg
+// mustn't keep a backdrop meant for a dark one. It's the rule aliasOS
+// themes use.
+func TestLoadFrom_BackdropFollowsBg(t *testing.T) {
+	dir := t.TempDir()
+	p := LoadFrom(writeConfig(t, dir, "bg=#ffffff\n"))
+	if want := blend("#ffffff", string(Default.Border), 0.6); p.Backdrop != want {
+		t.Errorf("backdrop = %v, want %v mixed from the new bg", p.Backdrop, want)
+	}
+	if r := contrastRatio(string(p.Backdrop), string(p.Bg)); r < 1.5 || r > 4.5 {
+		t.Errorf("backdrop on bg = %.2f:1, want it dim but visible (inactive text is exempt)", r)
+	}
+	p = LoadFrom(writeConfig(t, dir, "bg=#ffffff\nbackdrop=#aaaaaa\n"))
+	if p.Backdrop != "#aaaaaa" {
+		t.Errorf("an explicit backdrop = %v, want #aaaaaa kept", p.Backdrop)
+	}
+}

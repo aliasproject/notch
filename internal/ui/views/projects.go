@@ -401,8 +401,12 @@ func (m ProjectsModel) FieldErrors() int {
 
 func (m ProjectsModel) doDelete() (ProjectsModel, tea.Cmd) {
 	m.mode = projectsModeList
-	if m.projectByID(m.deleteID) == nil {
-		return m, ErrCmd(errProjectGone)
+	// Checked in the database, not the loaded list: it may be gone
+	// already, and deleting nothing would still say "deleted".
+	if _, err := m.db.GetProject(m.deleteID); errors.Is(err, db.ErrNotFound) {
+		return m, tea.Batch(loadProjectsData(m.db), ErrCmd(errProjectGone))
+	} else if err != nil {
+		return m, ErrCmd(err.Error())
 	}
 	if err := m.db.DeleteProject(m.deleteID); err != nil {
 		return m, ErrCmd(err.Error())
@@ -448,10 +452,16 @@ func (m *ProjectsModel) resolveClientID() error {
 
 // rebuildClientMatches filters clients by the current client input text.
 func (m *ProjectsModel) rebuildClientMatches() {
-	query := strings.ToLower(strings.TrimSpace(m.inputs[projFieldClient].Value()))
+	typed := strings.TrimSpace(m.inputs[projFieldClient].Value())
+	query := strings.ToLower(typed)
 	m.clientMatches = nil
 	for _, c := range m.clients {
-		if query == "" || strings.Contains(strings.ToLower(c.Name), query) {
+		switch {
+		case typed != "" && strings.EqualFold(c.Name, typed):
+			// An exact name goes first, so it's what tab and enter take:
+			// "Acme" stays Acme, not "ACME Corp", which sorts before it.
+			m.clientMatches = append([]dropdownItem{{id: c.ID, label: c.Name}}, m.clientMatches...)
+		case query == "" || strings.Contains(strings.ToLower(c.Name), query):
 			m.clientMatches = append(m.clientMatches, dropdownItem{id: c.ID, label: c.Name})
 		}
 	}

@@ -286,12 +286,25 @@ func TestClientsUpdateConfirm_OtherKeyCancels(t *testing.T) {
 }
 
 func TestClientsUpdateConfirm_YWithTheClientGoneSaysSo(t *testing.T) {
-	m := ClientsModel{mode: clientModeConfirmDelete, clients: nil, deleteID: 7}
+	// The loaded list still has the client; the database doesn't.
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, deleteID: c.ID}
+	if err := d.DeleteClient(c.ID); err != nil {
+		t.Fatal(err)
+	}
 	got, cmd := m.updateConfirm(runeKey('y'))
 	if got.mode != clientModeList {
 		t.Errorf("mode = %v, want clientModeList", got.mode)
 	}
-	if cmd == nil || cmd() != ErrMsg(errClientGone) {
+	found := false
+	for _, msg := range runCmd(t, cmd) {
+		found = found || msg == ErrMsg(errClientGone)
+		if s, ok := msg.(StatusMsg); ok {
+			t.Errorf("status %q for a client already gone", s)
+		}
+	}
+	if !found {
 		t.Errorf("want %q when the client is gone", errClientGone)
 	}
 }

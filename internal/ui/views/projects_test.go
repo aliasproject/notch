@@ -969,12 +969,26 @@ func TestProjectsDoDelete_CursorStaysAtZero(t *testing.T) {
 }
 
 func TestProjectsDoDelete_GoneProjectSaysSo(t *testing.T) {
-	m := ProjectsModel{mode: projectsModeConfirmDelete, deleteID: 7}
+	// The loaded list still has the project; the database doesn't.
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	p, _ := d.CreateProject(c.ID, "Web")
+	m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p}, deleteID: p.ID}
+	if err := d.DeleteProject(p.ID); err != nil {
+		t.Fatal(err)
+	}
 	got, cmd := m.doDelete()
 	if got.mode != projectsModeList {
 		t.Errorf("mode = %v, want projectsModeList", got.mode)
 	}
-	if cmd == nil || cmd() != ErrMsg(errProjectGone) {
+	found := false
+	for _, msg := range runCmd(t, cmd) {
+		found = found || msg == ErrMsg(errProjectGone)
+		if s, ok := msg.(StatusMsg); ok {
+			t.Errorf("status %q for a project already gone", s)
+		}
+	}
+	if !found {
 		t.Errorf("want %q when the project is gone", errProjectGone)
 	}
 }
@@ -1181,5 +1195,44 @@ func TestProjectsConfirm_DeletesTheProjectItOpenedFor(t *testing.T) {
 	got, cmd := m.Update(projectsDataMsg{clients: []*model.Client{c}})
 	if got.mode != projectsModeList || cmd == nil || cmd() != ErrMsg(errProjectGone) {
 		t.Errorf("mode %v; want the confirm closed with %q when its project is gone", got.mode, errProjectGone)
+	}
+}
+
+// An exact client name wins on tab over a name that sorts before it
+// ("ACME Corp" before "Acme" in the database's order).
+func TestProjectsForm_ExactClientNameWins(t *testing.T) {
+	d := newTestDB(t)
+	corp, _ := d.CreateClient("ACME Corp", 0)
+	acme, _ := d.CreateClient("Acme", 0)
+	clients, _ := d.ListClients()
+	if clients[0].ID != corp.ID {
+		t.Fatalf("setup: want ACME Corp listed first, got %q", clients[0].Name)
+	}
+	m := ProjectsModel{db: d, clients: clients, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('n'))
+	for _, r := range "Acme" {
+		m, _ = m.updateForm(runeKey(r))
+	}
+	m, _ = m.updateForm(tea.KeyMsg{Type: tea.KeyTab})
+	if m.clientID != acme.ID || m.inputs[projFieldClient].Value() != "Acme" {
+		t.Errorf("Client = %q (id %d), want Acme", m.inputs[projFieldClient].Value(), m.clientID)
+	}
+}
+
+// esc and n keep, in every confirm.
+func TestConfirms_NKeeps(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	cm := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, deleteID: c.ID}
+	if got, cmd := cm.updateConfirm(runeKey('n')); got.mode != clientModeList || cmd != nil {
+		t.Errorf("Clients: n gave mode %v, cmd %v; want kept", got.mode, cmd)
+	}
+	tm, _, _ := confirmTimers(t)
+	tm, _ = tm.updateList(runeKey('d'))
+	if got, cmd := tm.updateConfirm(runeKey('n')); got.mode != timersModeList || cmd != nil {
+		t.Errorf("Timers: n gave mode %v, cmd %v; want kept", got.mode, cmd)
+	}
+	if clients, _ := d.ListClients(); len(clients) != 1 {
+		t.Error("n deleted the client")
 	}
 }

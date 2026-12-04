@@ -39,8 +39,9 @@ var Default = Palette{
 	// bright_blue.
 	Highlight: "#AFCFFF",
 	// TUI: the screen behind a modal, redrawn as plain text in this colour on
-	// bg. It's inactive, so WCAG 1.4.3 exempts it (1.88:1). An aliasOS theme
-	// gets border mixed 60% over bg.
+	// bg. It's inactive, so WCAG 1.4.3 exempts it (1.88:1). An aliasOS theme, or
+	// a theme.conf that sets bg or border without a backdrop, gets border mixed
+	// 60% over bg.
 	Backdrop: "#3E464C",
 }
 
