@@ -70,6 +70,9 @@ func main() {
 		case "edit":
 			runEdit(os.Args[2:])
 			return
+		case "report":
+			runReport(os.Args[2:])
+			return
 		case "entries":
 			runEntries(os.Args[2:])
 			return
