@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aliasproject/notch/internal/db"
 )
@@ -165,5 +166,56 @@ func TestEditBilling_WholeTask(t *testing.T) {
 		if x.Invoiced || x.Paid {
 			t.Errorf("other task's entry %d = %+v, want it untouched", x.ID, x)
 		}
+	}
+}
+
+// "--invoiced false" must fail, not set invoiced and drop the rest.
+func TestEdit_RejectsSpaceSeparatedBool(t *testing.T) {
+	path, _ := seedTask(t, 1)
+	_, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--invoiced", "false", "--paid=false")
+	if ok || !strings.Contains(stderr, `unexpected argument "false"`) {
+		t.Fatalf("ok=%v stderr=%q, want an unexpected-argument error", ok, stderr)
+	}
+	stdout, _, _ := notchCLI(t, path, "entries", "--project", "1", "--task", "build", "-json")
+	if e := decodeEntries(t, stdout); len(e) != 1 || e[0].Invoiced {
+		t.Fatalf("entries = %+v, want entry 1 left uninvoiced", e)
+	}
+}
+
+func TestEditBilling_RunningEntry(t *testing.T) {
+	path, _ := seedTask(t, 1)
+	if _, stderr, ok := notchCLI(t, path, "start", "--project", "1", "--task", "live"); !ok {
+		t.Fatalf("start: %s", stderr)
+	}
+
+	// The running entry (no --id), and its task as a whole.
+	for _, args := range [][]string{
+		{"edit", "--invoiced"},
+		{"edit", "--from-project", "1", "--from-task", "live", "--invoiced", "--paid", "--client-name", "New Co"},
+	} {
+		_, stderr, ok := notchCLI(t, path, args...)
+		if ok || !strings.Contains(stderr, "stop the timer") {
+			t.Fatalf("%v: ok=%v stderr=%q, want a stop-the-timer error", args, ok, stderr)
+		}
+	}
+	// The rejected task edit must not have created "New Co".
+	stdout, _, _ := notchCLI(t, path, "clients")
+	if strings.Contains(stdout, "New Co") {
+		t.Errorf("clients = %q, want no client created by a rejected edit", stdout)
+	}
+
+	// Stopping it in the same edit makes it invoiceable.
+	start := time.Now().Add(-2 * time.Minute).Format(time.RFC3339)
+	end := time.Now().Add(-time.Minute).Format(time.RFC3339)
+	stdout, stderr, ok := notchCLI(t, path, "edit", "--invoiced", "--start", start, "--end", end, "-json")
+	if !ok {
+		t.Fatalf("--invoiced --end: %s", stderr)
+	}
+	var e entryOutput
+	if err := json.Unmarshal([]byte(stdout), &e); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if !e.Invoiced || e.EndTime == "" {
+		t.Fatalf("-json = %+v, want stopped and invoiced", e)
 	}
 }

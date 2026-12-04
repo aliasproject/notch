@@ -1178,96 +1178,87 @@ func billingState(t *testing.T, d *db.DB) []string {
 
 func ptr(b bool) *bool { return &b }
 
-func TestSetEntryBilling_Rules(t *testing.T) {
-	d := newTestDB(t)
-	p := mustProject(t, d)
-	e, err := d.StartEntry(p.ID, "a")
-	if err != nil {
-		t.Fatalf("StartEntry: %v", err)
-	}
-
-	steps := []struct {
-		name           string
-		invoiced, paid *bool
-		wantErr        error
-		want           string
-	}{
-		{"paid before invoiced is rejected", nil, ptr(true), db.ErrPaidNotInvoiced, "a:--"},
-		{"invoiced=false with paid=true is rejected", ptr(false), ptr(true), db.ErrPaidNotInvoiced, "a:--"},
-		{"invoiced and paid together", ptr(true), ptr(true), nil, "a:IP"},
-		{"clear paid only", nil, ptr(false), nil, "a:I-"},
-		{"paid once invoiced", nil, ptr(true), nil, "a:IP"},
-		{"un-invoicing also clears paid", ptr(false), nil, nil, "a:--"},
-	}
-	for _, s := range steps {
-		n, err := d.SetEntryBilling(e.ID, s.invoiced, s.paid)
-		if err != s.wantErr {
-			t.Fatalf("%s: err = %v, want %v", s.name, err, s.wantErr)
-		}
-		if err == nil && n != 1 {
-			t.Errorf("%s: matched %d entries, want 1", s.name, n)
-		}
-		if got := billingState(t, d); len(got) != 1 || got[0] != s.want {
-			t.Fatalf("%s: state = %v, want [%s]", s.name, got, s.want)
-		}
-	}
-
-	if n, err := d.SetEntryBilling(e.ID+100, ptr(true), nil); err != nil || n != 0 {
-		t.Errorf("missing entry: n=%d err=%v, want 0, nil", n, err)
-	}
-}
-
-func TestSetTaskBilling_AllOrNothing(t *testing.T) {
-	d := newTestDB(t)
-	p := mustProject(t, d)
+// seedBilling makes entries 1-2 of task "a" and 3 of "b" on p, 4 of "a"
+// on another project, all stopped, and 5 of "a" on p, still running.
+func seedBilling(t *testing.T, d *db.DB) (p, other *model.Project) {
+	t.Helper()
+	p = mustProject(t, d)
 	other, err := d.CreateProject(p.ClientID, "Other")
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
-	// Two "a" entries on p, one "b" on p, one "a" on another project.
-	for _, x := range []struct {
+	for i, x := range []struct {
 		project int64
 		task    string
-	}{{p.ID, "a"}, {p.ID, "a"}, {p.ID, "b"}, {other.ID, "a"}} {
+	}{{p.ID, "a"}, {p.ID, "a"}, {p.ID, "b"}, {other.ID, "a"}, {p.ID, "c"}} {
 		e, err := d.StartEntry(x.project, x.task)
 		if err != nil {
 			t.Fatalf("StartEntry: %v", err)
 		}
-		if err := d.StopEntry(e.ID); err != nil {
-			t.Fatalf("StopEntry: %v", err)
+		if i < 4 {
+			if err := d.StopEntry(e.ID); err != nil {
+				t.Fatalf("StopEntry: %v", err)
+			}
 		}
 	}
-	// One "a" entry is already invoiced; the other isn't.
-	if _, err := d.SetEntryBilling(1, ptr(true), nil); err != nil {
-		t.Fatalf("SetEntryBilling: %v", err)
+	return p, other
+}
+
+func TestEditTaskEntries_Billing(t *testing.T) {
+	d := newTestDB(t)
+	p, _ := seedBilling(t, d)
+	same := func(got []string, want ...string) bool { return strings.Join(got, " ") == strings.Join(want, " ") }
+
+	if _, err := d.EditTaskEntries(p.ID, "a", p.ID, "a", nil, ptr(true)); err != model.ErrPaidNotInvoiced {
+		t.Fatalf("paid on uninvoiced entries: err = %v, want ErrPaidNotInvoiced", err)
+	}
+	if got := billingState(t, d); !same(got, "a:--", "a:--", "b:--", "a:--", "c:--") {
+		t.Fatalf("after rejected paid: %v, want nothing changed", got)
 	}
 
-	if _, err := d.SetTaskBilling(p.ID, "a", nil, ptr(true)); err != db.ErrPaidNotInvoiced {
-		t.Fatalf("paid with an uninvoiced entry: err = %v, want ErrPaidNotInvoiced", err)
-	}
-	want := []string{"a:I-", "a:--", "b:--", "a:--"}
-	if got := billingState(t, d); strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("after rejected paid: %v, want %v (nothing changed)", got, want)
-	}
-
-	n, err := d.SetTaskBilling(p.ID, "a", ptr(true), ptr(true))
+	n, err := d.EditTaskEntries(p.ID, "a", p.ID, "a", ptr(true), ptr(true))
 	if err != nil || n != 2 {
 		t.Fatalf("invoiced+paid: n=%d err=%v, want 2, nil", n, err)
 	}
-	want = []string{"a:IP", "a:IP", "b:--", "a:--"}
-	if got := billingState(t, d); strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("after invoiced+paid: %v, want %v (other task and project untouched)", got, want)
+	if got := billingState(t, d); !same(got, "a:IP", "a:IP", "b:--", "a:--", "c:--") {
+		t.Fatalf("after invoiced+paid: %v, want only p's task a changed", got)
 	}
 
-	if n, err := d.SetTaskBilling(p.ID, "a", ptr(false), nil); err != nil || n != 2 {
-		t.Fatalf("un-invoice: n=%d err=%v", n, err)
+	if _, err := d.EditTaskEntries(p.ID, "a", p.ID, "a", ptr(false), nil); err != nil {
+		t.Fatalf("un-invoice: %v", err)
 	}
-	want = []string{"a:--", "a:--", "b:--", "a:--"}
-	if got := billingState(t, d); strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("after un-invoice: %v, want %v", got, want)
+	if got := billingState(t, d); !same(got, "a:--", "a:--", "b:--", "a:--", "c:--") {
+		t.Fatalf("after un-invoice: %v, want paid cleared too", got)
 	}
 
-	if n, err := d.SetTaskBilling(p.ID, "missing", ptr(true), nil); err != nil || n != 0 {
+	// Task c's only entry is running: it can't be invoiced.
+	if _, err := d.EditTaskEntries(p.ID, "c", p.ID, "c", ptr(true), nil); err != model.ErrRunningBilled {
+		t.Fatalf("invoice a running entry: err = %v, want ErrRunningBilled", err)
+	}
+
+	if n, err := d.EditTaskEntries(p.ID, "missing", p.ID, "missing", ptr(true), nil); err != nil || n != 0 {
 		t.Errorf("missing task: n=%d err=%v, want 0, nil", n, err)
+	}
+}
+
+// A rename with a rejected --paid must not rename either: one transaction.
+func TestEditTaskEntries_RejectedBillingSkipsRename(t *testing.T) {
+	d := newTestDB(t)
+	p, _ := seedBilling(t, d)
+	if _, err := d.EditTaskEntries(p.ID, "a", p.ID, "renamed", nil, ptr(true)); err != model.ErrPaidNotInvoiced {
+		t.Fatalf("err = %v, want ErrPaidNotInvoiced", err)
+	}
+	if got := billingState(t, d); strings.Join(got, " ") != "a:-- a:-- b:-- a:-- c:--" {
+		t.Fatalf("state = %v, want no rename and no billing change", got)
+	}
+
+	// Accepted: billing applies to the renamed entries, not to the task
+	// they merge into (b).
+	n, err := d.EditTaskEntries(p.ID, "a", p.ID, "b", ptr(true), nil)
+	if err != nil || n != 2 {
+		t.Fatalf("rename+invoice: n=%d err=%v", n, err)
+	}
+	if got := billingState(t, d); strings.Join(got, " ") != "b:I- b:I- b:-- a:-- c:--" {
+		t.Fatalf("state = %v, want entries 1-2 renamed to b and invoiced, 3 untouched", got)
 	}
 }

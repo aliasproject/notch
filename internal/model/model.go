@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -43,6 +44,39 @@ func (e *Entry) Duration() time.Duration {
 
 func (e *Entry) IsRunning() bool {
 	return e.EndTime == nil
+}
+
+// Billing errors: the TUI's rules for invoiced and paid.
+var (
+	// ErrPaidNotInvoiced: an entry is paid only once it's invoiced.
+	ErrPaidNotInvoiced = errors.New("an entry must be invoiced before it can be paid")
+	// ErrRunningBilled: a running timer can't be invoiced or paid yet.
+	ErrRunningBilled = errors.New("stop the timer before marking it invoiced or paid")
+)
+
+// ApplyBilling sets e's invoiced and/or paid state (nil leaves a field as
+// it is) by the TUI's rules, or returns an error and leaves e unchanged:
+// un-invoicing also clears paid, paid needs invoiced, and a running entry
+// can't become invoiced or paid.
+func ApplyBilling(e *Entry, invoiced, paid *bool) error {
+	inv, pd := e.Invoiced, e.Paid
+	if invoiced != nil {
+		inv = *invoiced
+		if !inv {
+			pd = false
+		}
+	}
+	if paid != nil {
+		pd = *paid
+	}
+	if pd && !inv {
+		return ErrPaidNotInvoiced
+	}
+	if e.IsRunning() && ((inv && !e.Invoiced) || (pd && !e.Paid)) {
+		return ErrRunningBilled
+	}
+	e.Invoiced, e.Paid = inv, pd
+	return nil
 }
 
 func (e *Entry) Earnings(hourlyRate float64) float64 {
