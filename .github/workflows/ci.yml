@@ -35,3 +35,9 @@ jobs:
 
       - name: go test
         run: go test ./...
+
+      - name: design tokens
+        # Generated files match design/tokens.json, every listed text and
+        # background pair passes WCAG 2.2 AA, and no colour is hard-coded
+        # outside the generated code.
+        run: go run ./design/build -check

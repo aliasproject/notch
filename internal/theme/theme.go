@@ -42,24 +42,8 @@ type Palette struct {
 	Highlight lipgloss.Color
 }
 
-// Default is the fallback palette: used as-is on a machine with no aliasos
-// theme file, and as the base for any field an aliasos theme doesn't define.
-// Matches the user's current aliasos "aether" theme (pastel blues throughout,
-// dusty rose/mauve reserved for danger).
-var Default = Palette{
-	Primary:   "#91B0DE", // accent
-	Accent:    "#9DC6E9", // cyan
-	Success:   "#99C2ED", // green
-	Warning:   "#A4CBF7", // yellow
-	Danger:    "#C79EA9", // red
-	Text:      "#C2D9E9", // light_fg
-	Dim:       "#B7D2E5", // fg
-	Subtle:    "#899EAC", // dark_fg
-	Bg:        "#0D171F", // bg
-	BgAlt:     "#252E35", // lighter_bg
-	Border:    "#5F6468", // muted
-	Highlight: "#AFCFFF", // bright_blue
-}
+// Default, the built-in palette, is generated from design/tokens.json into
+// palette_gen.go.
 
 // Colors is the active palette. It's resolved once here, at package-init
 // time — before any importing package's own package-level vars (which copy
