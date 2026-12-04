@@ -54,8 +54,6 @@ type Hotkey struct {
 
 // ── Shared load message types ─────────────────────────────────────────────────
 
-type clientsLoadedMsg struct{ clients []*model.Client }
-type projectsLoadedMsg struct{ projects []*model.Project }
 type timerEntriesMsg []*model.Entry
 
 // ── Shared commands ───────────────────────────────────────────────────────────
@@ -70,26 +68,6 @@ func ErrCmd(s string) tea.Cmd {
 
 func RunningChangedCmd() tea.Cmd {
 	return func() tea.Msg { return RunningChangedMsg{} }
-}
-
-func loadClientsCmd(database *db.DB) tea.Cmd {
-	return func() tea.Msg {
-		clients, err := database.ListClients()
-		if err != nil {
-			return ErrMsg(fmt.Sprintf("load clients: %v", err))
-		}
-		return clientsLoadedMsg{clients: clients}
-	}
-}
-
-func loadProjectsCmd(database *db.DB, clientID int64) tea.Cmd {
-	return func() tea.Msg {
-		projects, err := database.ListProjects(clientID)
-		if err != nil {
-			return ErrMsg(fmt.Sprintf("load projects: %v", err))
-		}
-		return projectsLoadedMsg{projects: projects}
-	}
 }
 
 func loadTimerEntriesCmd(database *db.DB) tea.Cmd {

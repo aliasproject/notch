@@ -119,6 +119,44 @@ func TestRenderSample(t *testing.T) {
 	}
 }
 
+// sampleClients is the app at w×h on the sample data, on the Clients tab
+// with Harbor & Pine selected.
+func sampleClients(t *testing.T, w, h int) AppModel {
+	t.Helper()
+	m := sampleApp(t, w, h)
+	for _, msg := range []tea.Msg{runeKey('2'), m.clients.Init()()} {
+		u, _ := m.Update(msg)
+		m = u.(AppModel)
+	}
+	return m
+}
+
+// TestRenderClients checks the Clients screen fills the terminal exactly at
+// the board's two sizes, and writes plain-text renders to
+// $NOTCH_RENDER_DIR, when set.
+func TestRenderClients(t *testing.T) {
+	for _, size := range [][2]int{{140, 40}, {90, 32}} {
+		w, h := size[0], size[1]
+		m := sampleClients(t, w, h)
+		out := m.View()
+		lines := strings.Split(out, "\n")
+		if len(lines) != h {
+			t.Errorf("%d×%d: %d lines, want %d", w, h, len(lines), h)
+		}
+		for i, l := range lines {
+			if lw := lipgloss.Width(l); lw != w {
+				t.Errorf("%d×%d: line %d is %d wide: %q", w, h, i, lw, plainText(l))
+			}
+		}
+		if dir := os.Getenv("NOTCH_RENDER_DIR"); dir != "" {
+			name := filepath.Join(dir, fmt.Sprintf("ali-2617-%dx%d.txt", w, h))
+			if err := os.WriteFile(name, []byte(plainText(out)+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // TestRenderReportsSample checks the Reports tab fills the terminal
 // exactly at the board's two sizes, with the custom range modal open too,
 // and writes plain-text renders to $NOTCH_RENDER_DIR, when set.
@@ -126,7 +164,7 @@ func TestRenderReportsSample(t *testing.T) {
 	for _, size := range [][2]int{{140, 40}, {90, 32}} {
 		w, h := size[0], size[1]
 		m := sampleApp(t, w, h)
-		u, cmd := m.Update(runeKey('4'))
+		u, cmd := m.Update(runeKey('3'))
 		m = u.(AppModel)
 		u, _ = m.Update(cmd())
 		m = u.(AppModel)
@@ -198,7 +236,7 @@ func runCmd(m AppModel, cmd tea.Cmd) AppModel {
 func TestDBWatch_ReloadsReports(t *testing.T) {
 	m := sampleApp(t, 140, 40)
 	m.dbWatch = nil // no watcher to wait on in the test
-	u, cmd := m.Update(runeKey('4'))
+	u, cmd := m.Update(runeKey('3'))
 	m = runCmd(u.(AppModel), cmd)
 	u, cmd = m.Update(runeKey('a')) // all time, whatever today's date
 	m = runCmd(u.(AppModel), cmd)

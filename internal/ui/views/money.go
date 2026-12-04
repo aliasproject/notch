@@ -1,9 +1,7 @@
 package views
 
-// Fitting amounts to a column without cutting them. These are the same
-// functions, rules and output as the Clients tab's in ALI-2617 (#16), so
-// both tabs show amounts the same way. When both PRs are on main, keep one
-// copy: delete this file in favour of clients.go's, or the other way round.
+// Fitting amounts to a column without cutting them, for the Clients and
+// Reports tabs alike, so both show amounts the same way.
 
 import (
 	"fmt"

@@ -9,10 +9,10 @@ Track time entries, manage clients and projects, set billing rates, mark work as
 ## Features
 
 - **Timer tracking** — start/stop timers on tasks, see the live elapsed time in the tab bar on every tab
-- **Clients & Projects** — full CRUD, clients on their own tab with project management next door
+- **Clients & Projects** — full CRUD on one tab: the clients with this month's hours, earnings and unbilled, and the selected client's projects beside them
 - **Billing rates** — set an hourly rate per client; earnings calculated automatically
 - **Invoice & payment tracking** — mark entries as invoiced and/or paid
-- **Reports** — aggregated hours, earnings, invoice status by project/client with quick date presets
+- **Reports** — hours, earned, outstanding and unbilled for any range, hours by day, each client with its projects, and CSV export
 - **Pure Go** — no CGo, no C compiler needed; cross-compiles trivially
 - **Single binary** — one file, zero runtime dependencies
 
@@ -186,11 +186,11 @@ That rewrites the generated files (marked as generated; never edit them by hand)
 
 ## Getting Started
 
-1. Press **3** to go to the **Clients** tab → press **n** to create a client and set a billing rate
-2. Press **2** to go to the **Projects** tab → press **n** to create a project, selecting its client from the dropdown
+1. Press **2** to go to the **Clients** tab → press **n** to create a client and set a billing rate
+2. Press **a** to add a project to the selected client
 3. Press **1** to go to the **Timers** tab → press **n** to start a new timer
 4. Press **space** to stop/restart a timer
-5. Press **4** to view **Reports**
+5. Press **3** to view **Reports**
 
 ---
 
@@ -198,13 +198,13 @@ That rewrites the generated files (marked as generated; never edit them by hand)
 
 ### Global
 
-| Key            | Action                 |
-| -------------- | ---------------------- |
-| `1`            | Switch to Timers tab   |
-| `2`            | Switch to Projects tab |
-| `3`            | Switch to Clients tab  |
-| `4`            | Switch to Reports tab  |
-| `q` / `ctrl+c` | Quit                   |
+| Key            | Action                |
+| -------------- | --------------------- |
+| `1`            | Switch to Timers tab  |
+| `2`            | Switch to Clients tab |
+| `3`            | Switch to Reports tab |
+| `?`            | Show every key        |
+| `q` / `ctrl+c` | Quit                  |
 
 ### Timers tab
 
@@ -234,31 +234,29 @@ That rewrites the generated files (marked as generated; never edit them by hand)
 | `enter`             | Confirm field / save form                              |
 | `esc`               | Cancel                                                 |
 
-### Projects tab
-
-| Key       | Action                                         |
-| --------- | ---------------------------------------------- |
-| `↑` / `k` | Move cursor up                                 |
-| `↓` / `j` | Move cursor down                               |
-| `n`       | New project (pick a client from the dropdown)  |
-| `e`       | Edit selected project (rename / change client) |
-| `d`       | Delete selected project (prompts confirmation) |
-| `esc`     | Cancel form                                    |
-
-Clients are created and managed on the Clients tab (press **3**).
-
 ### Clients tab
 
-| Key                 | Action                                                    |
-| ------------------- | --------------------------------------------------------- |
-| `↑` / `k`           | Move cursor up                                            |
-| `↓` / `j`           | Move cursor down                                          |
-| `n`                 | New client                                                |
-| `e`                 | Edit selected client (name + hourly rate)                 |
-| `d`                 | Delete selected client (cascades to projects and entries) |
-| `tab` / `shift+tab` | Move between form fields                                  |
-| `enter`             | Save                                                      |
-| `esc`               | Cancel                                                    |
+The clients, each with its rate and this month's hours, earned and unbilled (unbilled counts every month), beside the selected client's projects, its rate, start date, all-time totals and unbilled. Below 120 columns the list takes the whole width, and `→` opens the projects in its place.
+
+| Key                       | Action                                                                  |
+| ------------------------- | ----------------------------------------------------------------------- |
+| `↑` / `k`, `↓` / `j`      | Move through the clients, or the projects in the projects pane          |
+| `n`                       | New client (name and hourly rate)                                       |
+| `a`                       | Add a project to the selected client                                    |
+| `e`                       | Edit the selected client, or in the projects pane the selected project (rename, or move to another client) |
+| `d`                       | Delete the selected client (with its projects and entries), or in the projects pane the selected project (with its entries); both ask first |
+| `→` / `enter`             | Into the selected client's projects                                     |
+| `enter`                   | In the projects pane: edit the project, or add one on "+ Add project"   |
+| `←` / `esc`               | Back to the clients                                                     |
+
+### Client and project forms
+
+| Key                 | Action                                                   |
+| ------------------- | -------------------------------------------------------- |
+| `tab` / `shift+tab` | Move between fields and buttons                          |
+| `↑` / `↓`           | Suggestions (when the project form's Client field has focus) |
+| `enter`             | Save                                                     |
+| `esc`               | Cancel                                                   |
 
 ### Reports tab
 
@@ -339,11 +337,12 @@ notch/
             ├── common.go      # Shared types, messages, styles, key maps, helpers
             ├── timers.go      # Timers tab — list, start/stop, edit, invoice/pay
             ├── timers_view.go # Timers list screen: hero, range chips, day groups, detail pane
-            ├── projects.go    # Projects tab — flat project list w/ client picker
-            ├── clients.go     # Clients tab — client CRUD with billing rate
+            ├── clients.go     # Clients tab — clients with their totals beside the selected client's projects
+            ├── projects.go    # Project form and delete confirm, opened from the Clients tab
             ├── reports.go     # Reports tab — ranges, custom range form, entries behind a row
             ├── reports_view.go # Reports screen: range chips, stat cards, hours bars, client table
-            └── reports_export.go # Reports CSV export to the downloads folder
+            ├── reports_export.go # Reports CSV export to the downloads folder
+            └── money.go       # Fitting amounts to a column without cutting them
 ```
 
 ---

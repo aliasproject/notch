@@ -26,7 +26,7 @@ func TestKeySheet_OpensGroupedByTabAndCloses(t *testing.T) {
 			t.Fatalf("%v: ? should open the keys sheet", size)
 		}
 		view := plainText(m.View())
-		for _, want := range []string{"╭─ Keys ─", "EVERYWHERE", "TIMERS", "RANGES", "PROJECTS", "CLIENTS", "REPORTS", "FORMS", "shift+tab", "toggle invoiced", "esc  close"} {
+		for _, want := range []string{"╭─ Keys ─", "EVERYWHERE", "TIMERS", "RANGES", "CLIENTS", "add project", "back to clients", "REPORTS", "FORMS", "shift+tab", "toggle invoiced", "esc  close"} {
 			if !strings.Contains(view, want) {
 				t.Errorf("%v: the keys sheet is missing %q:\n%s", size, want, view)
 			}
