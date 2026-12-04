@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -126,6 +127,34 @@ func TestApplyBilling(t *testing.T) {
 		}
 		if got := (state{e.Invoiced, e.Paid}); got != c.want {
 			t.Errorf("%s: state = %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestParseRate(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want float64
+		ok   bool
+	}{
+		{"85", 85, true},
+		{" 92.50 ", 92.5, true},
+		{"0", 0, true},
+		{"", 0, false},
+		{"-1", 0, false},
+		{"$85", 0, false},
+		{"85/hr", 0, false},
+		{"NaN", 0, false},
+		{"Inf", 0, false},
+		{"+Inf", 0, false},
+		{"1e400", 0, false}, // out of range: ParseFloat returns +Inf and an error
+	} {
+		got, err := ParseRate(tc.in)
+		if (err == nil) != tc.ok || (tc.ok && got != tc.want) {
+			t.Errorf("ParseRate(%q) = %v, %v; want %v, ok=%v", tc.in, got, err, tc.want, tc.ok)
+		}
+		if err != nil && !errors.Is(err, ErrBadRate) {
+			t.Errorf("ParseRate(%q) error = %v, want ErrBadRate", tc.in, err)
 		}
 	}
 }

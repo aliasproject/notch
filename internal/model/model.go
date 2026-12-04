@@ -3,6 +3,8 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,6 +46,21 @@ func (e *Entry) Duration() time.Duration {
 
 func (e *Entry) IsRunning() bool {
 	return e.EndTime == nil
+}
+
+// ErrBadRate: an hourly rate must be a plain number, zero or more.
+var ErrBadRate = errors.New("hourly rate must be a number of 0 or more, like 85 or 92.50")
+
+// ParseRate reads an hourly rate typed by a person: a plain number, zero or
+// more, with surrounding spaces ignored. It rejects what strconv.ParseFloat
+// would otherwise let through, NaN and infinity, which would poison every
+// total that uses the rate.
+func ParseRate(s string) (float64, error) {
+	r, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || r < 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+		return 0, ErrBadRate
+	}
+	return r, nil
 }
 
 // Billing errors: the TUI's rules for invoiced and paid.

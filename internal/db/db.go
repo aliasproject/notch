@@ -98,7 +98,7 @@ func (d *DB) CreateClient(name string, hourlyRate float64) (*model.Client, error
 	res, err := d.sql.Exec(
 		`INSERT INTO clients (name, hourly_rate) VALUES (?, ?)`, name, hourlyRate)
 	if err != nil {
-		return nil, err
+		return nil, nameTaken(err, ErrClientNameTaken)
 	}
 	id, _ := res.LastInsertId()
 	return &model.Client{ID: id, Name: name, HourlyRate: hourlyRate, CreatedAt: time.Now()}, nil
@@ -107,7 +107,7 @@ func (d *DB) CreateClient(name string, hourlyRate float64) (*model.Client, error
 func (d *DB) UpdateClient(c *model.Client) error {
 	_, err := d.sql.Exec(
 		`UPDATE clients SET name=?, hourly_rate=? WHERE id=?`, c.Name, c.HourlyRate, c.ID)
-	return err
+	return nameTaken(err, ErrClientNameTaken)
 }
 
 func (d *DB) DeleteClient(id int64) error {
@@ -142,7 +142,7 @@ func (d *DB) GetClient(id int64) (*model.Client, error) {
 		`SELECT id, name, hourly_rate, created_at FROM clients WHERE id=?`, id).
 		Scan(&c.ID, &c.Name, &c.HourlyRate, &createdAt)
 	if err != nil {
-		return nil, err
+		return nil, errNoRows(err)
 	}
 	c.CreatedAt = parseTime(createdAt)
 	return c, nil
@@ -154,7 +154,7 @@ func (d *DB) CreateProject(clientID int64, name string) (*model.Project, error) 
 	res, err := d.sql.Exec(
 		`INSERT INTO projects (client_id, name) VALUES (?, ?)`, clientID, name)
 	if err != nil {
-		return nil, err
+		return nil, nameTaken(err, ErrProjectNameTaken)
 	}
 	id, _ := res.LastInsertId()
 	return &model.Project{ID: id, ClientID: clientID, Name: name, CreatedAt: time.Now()}, nil
@@ -163,7 +163,7 @@ func (d *DB) CreateProject(clientID int64, name string) (*model.Project, error) 
 func (d *DB) UpdateProject(p *model.Project) error {
 	_, err := d.sql.Exec(
 		`UPDATE projects SET client_id=?, name=? WHERE id=?`, p.ClientID, p.Name, p.ID)
-	return err
+	return nameTaken(err, ErrProjectNameTaken)
 }
 
 func (d *DB) DeleteProject(id int64) error {
@@ -200,8 +200,11 @@ func (d *DB) GetProject(id int64) (*model.Project, error) {
 	}
 	defer rows.Close()
 	ps, err := scanProjects(rows)
-	if err != nil || len(ps) == 0 {
-		return nil, fmt.Errorf("project not found: %d", id)
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) == 0 {
+		return nil, fmt.Errorf("project %d: %w", id, ErrNotFound)
 	}
 	return ps[0], nil
 }

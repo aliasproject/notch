@@ -113,3 +113,56 @@ func overlapSeconds(start, end, from, to time.Time) int64 {
 	}
 	return int64(end.Sub(start) / time.Second)
 }
+
+// StartOfMonth is local midnight on the first of now's month.
+func StartOfMonth(now time.Time) time.Time {
+	y, m, _ := now.Date()
+	return time.Date(y, m, 1, 0, 0, 0, 0, now.Location())
+}
+
+// Totals is one project's (or, added up, one client's) money and time for
+// the "clients" and "projects" listings. Its amounts are unrounded, so
+// several can be added before rounding to cents once with Cents.
+type Totals struct {
+	MonthSeconds int64   // finished time this month, clipped like Summary's
+	MonthEarned  float64 // MonthSeconds at the client's current rate
+	Unbilled     float64 // every finished entry not yet invoiced, any date
+}
+
+// Add adds o's totals to t's.
+func (t *Totals) Add(o Totals) {
+	t.MonthSeconds += o.MonthSeconds
+	t.MonthEarned += o.MonthEarned
+	t.Unbilled += o.Unbilled
+}
+
+// TotalsByProject totals entries per project ID as of now. month holds the
+// entries overlapping this month, all every finished entry; running
+// entries are skipped in both, as in Summarize, and unbilled means the
+// same as Summary.Unbilled.
+func TotalsByProject(month, all []*model.Entry, now time.Time) map[int64]*Totals {
+	out := map[int64]*Totals{}
+	get := func(id int64) *Totals {
+		if out[id] == nil {
+			out[id] = &Totals{}
+		}
+		return out[id]
+	}
+	monthStart := StartOfMonth(now)
+	for _, e := range month {
+		if e.EndTime == nil {
+			continue
+		}
+		s := overlapSeconds(e.StartTime, *e.EndTime, monthStart, now)
+		t := get(e.ProjectID)
+		t.MonthSeconds += s
+		t.MonthEarned += float64(s) / 3600 * HourlyRate(e)
+	}
+	for _, e := range all {
+		if e.EndTime == nil || e.Invoiced || e.Paid {
+			continue
+		}
+		get(e.ProjectID).Unbilled += e.Earnings(HourlyRate(e))
+	}
+	return out
+}
