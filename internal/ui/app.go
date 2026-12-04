@@ -134,6 +134,11 @@ type AppModel struct {
 	// just guards against a watch that failed to start or missed an event.
 	tickCount int
 
+	// showKeys is the ? keys sheet, open over the active tab; keysOffset
+	// scrolls it on a terminal too short for all of it.
+	showKeys   bool
+	keysOffset int
+
 	timers   views.TimersModel
 	projects views.ProjectsModel
 	clients  views.ClientsModel
@@ -254,6 +259,13 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.KeyMsg:
+		if m.showKeys {
+			return m.updateKeySheet(msg)
+		}
+		if !m.activeViewBusy() && msg.String() == "?" {
+			m.showKeys, m.keysOffset = true, 0
+			return m, nil
+		}
 		if !m.activeViewBusy() {
 			switch {
 			case key.Matches(msg, appKeys.Quit):
@@ -276,7 +288,8 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.reports.Init()
 			}
 		}
-		if key.Matches(msg, appKeys.Quit) {
+		// In a form or modal q is typing: only ctrl+c quits there.
+		if msg.Type == tea.KeyCtrlC {
 			return m, tea.Quit
 		}
 
@@ -333,6 +346,23 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, tea.Batch(cmds...)
+}
+
+// updateKeySheet handles a key while the keys sheet is open: esc or ?
+// closes it, the arrows scroll it, q quits, and the rest do nothing.
+func (m AppModel) updateKeySheet(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "?":
+		m.showKeys = false
+	case "up", "k":
+		m.keysOffset = max(0, m.keysOffset-1)
+	case "down", "j":
+		cw, ch := m.contentDims()
+		m.keysOffset = min(m.keysOffset+1, max(0, views.KeySheetRows(cw-2*theme.Margin)-(ch-5)))
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	}
+	return m, nil
 }
 
 // ── View ──────────────────────────────────────────────────────────────────────
@@ -486,6 +516,9 @@ func (m AppModel) renderBottomBar() string {
 
 	var msg string
 	switch {
+	case m.activeViewFieldErrors() > 0:
+		// An open form's errors sit under their fields; this counts them.
+		msg = paint(truncateStr("✕ "+views.FixingText(m.activeViewFieldErrors()), inner), appColorDanger, bg, true)
 	case m.err != "":
 		msg = paint(truncateStr("✕ "+m.err, inner), appColorDanger, bg, true)
 	case m.statusMsg != "":
@@ -499,7 +532,11 @@ func (m AppModel) renderBottomBar() string {
 	// q quit comes last, so it's the first key dropped when the line is
 	// short.
 	keys, w := "", 0
-	for i, h := range append(m.activeViewHelp(), views.Hotkey{Key: "q", Label: "quit"}) {
+	quit := views.Hotkey{Key: "q", Label: "quit"}
+	if m.activeViewBusy() && !m.showKeys {
+		quit.Key = "ctrl+c"
+	}
+	for i, h := range append(m.activeViewHelp(), quit) {
 		cw := hotkeyChipWidth(h)
 		if i > 0 {
 			cw += len(hotkeySep)
@@ -514,6 +551,13 @@ func (m AppModel) renderBottomBar() string {
 		w += cw
 	}
 
+	// With no message, the right end says where every key is, when the
+	// keys leave room for it (not in a form, where ? types).
+	if msg == "" && !m.showKeys && !m.activeViewBusy() {
+		if hint := "? all keys"; inner-w >= len(hint)+theme.KeyGap {
+			msg = paint(hint, appColorSubtle, bg, false)
+		}
+	}
 	margin := paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false)
 	gap := max(0, inner-w-lipgloss.Width(msg))
 	line := margin + keys + paint(strings.Repeat(" ", gap), appColorText, bg, false) + msg + margin
@@ -552,6 +596,9 @@ func (m AppModel) renderBody() string {
 		view = m.clients.View()
 	case TabReports:
 		view = m.reports.View()
+	}
+	if m.showKeys {
+		view = views.WithKeySheet(view, cw-2*theme.Margin, ch-2, m.keysOffset)
 	}
 
 	// Content column. Height is a minimum (pads short views to fill the
@@ -616,6 +663,9 @@ func (m AppModel) activeViewBusy() bool {
 // activeViewHelp returns the active view's contextual hotkeys for its
 // current mode, mirroring the activeViewBusy() dispatch pattern.
 func (m AppModel) activeViewHelp() []views.Hotkey {
+	if m.showKeys {
+		return []views.Hotkey{{Key: "esc", Label: "close"}, {Key: "?", Label: "close"}}
+	}
 	switch m.activeTab {
 	case TabTimers:
 		return m.timers.Help()
@@ -627,6 +677,22 @@ func (m AppModel) activeViewHelp() []views.Hotkey {
 		return m.reports.Help()
 	}
 	return nil
+}
+
+// activeViewFieldErrors is how many fields of the active tab's open form
+// need fixing.
+func (m AppModel) activeViewFieldErrors() int {
+	switch m.activeTab {
+	case TabTimers:
+		return m.timers.FieldErrors()
+	case TabProjects:
+		return m.projects.FieldErrors()
+	case TabClients:
+		return m.clients.FieldErrors()
+	case TabReports:
+		return m.reports.FieldErrors()
+	}
+	return 0
 }
 
 // contentDims returns the width and height of the centered content column.

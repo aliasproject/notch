@@ -78,7 +78,7 @@ var paletteFields = []struct{ token, field string }{
 	{"primary", "Primary"}, {"accent", "Accent"}, {"success", "Success"},
 	{"warning", "Warning"}, {"danger", "Danger"}, {"text", "Text"},
 	{"dim", "Dim"}, {"subtle", "Subtle"}, {"bg", "Bg"}, {"bg_alt", "BgAlt"},
-	{"border", "Border"}, {"highlight", "Highlight"},
+	{"border", "Border"}, {"highlight", "Highlight"}, {"backdrop", "Backdrop"},
 }
 
 // tailwindNames renames tokens whose name clashes with a Tailwind utility
@@ -334,6 +334,19 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		{"tui-col-earned", "ColEarned"},
 		{"tui-hero-rows", "HeroRows"},
 		{"tui-hero-rows-compact", "HeroRowsCompact"},
+		{"tui-modal-width", "ModalWidth"},
+		{"tui-modal-indent", "ModalIndent"},
+		{"tui-modal-label", "ModalLabel"},
+		{"tui-suggest-width", "SuggestWidth"},
+		{"tui-suggest-rows", "SuggestRows"},
+		{"tui-confirm-width", "ConfirmWidth"},
+		{"tui-keys-col", "KeysCol"},
+		{"tui-keys-cap", "KeysCap"},
+		{"tui-keys-gap", "KeysGap"},
+		{"tui-keys-cols", "KeysCols"},
+		{"tui-modal-min-width", "ModalMinWidth"},
+		{"tui-strip-min", "StripMin"},
+		{"tui-field-width", "FieldWidth"},
 	} {
 		v, err := integer(t.Spacing, c.token)
 		if err != nil {

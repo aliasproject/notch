@@ -162,6 +162,7 @@ bg        = #0D171F
 bg_alt    = #252E35
 border    = #5F6468
 highlight = #AFCFFF
+backdrop  = #3E464C
 ```
 <!-- /design/build:theme-conf -->
 

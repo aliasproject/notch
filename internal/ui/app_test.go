@@ -55,7 +55,7 @@ func runeKey(r rune) tea.KeyMsg {
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
 }
 
-func TestQuit_AlwaysEscapesBusyMode(t *testing.T) {
+func TestQuit_CtrlCEscapesBusyModeAndQDoesNot(t *testing.T) {
 	// Enter timers filter mode via the exported Update path (pure, no DB touch)
 	// so the model is genuinely "busy" without reaching into unexported views fields.
 	busyTimers, _ := views.NewTimers(nil).Update(runeKey('f'))
@@ -74,17 +74,12 @@ func TestQuit_AlwaysEscapesBusyMode(t *testing.T) {
 		t.Errorf("ctrl+c while busy: want tea.QuitMsg, got %T", msg)
 	}
 
-	// "q" must behave the same way.
-	next, cmd2 := m.Update(runeKey('q'))
-	m2 := next.(AppModel)
-	if cmd2 == nil {
-		t.Fatal("'q' while busy: want a quit cmd, got nil")
-	}
-	if _, ok := cmd2().(tea.QuitMsg); !ok {
-		t.Errorf("'q' while busy: want tea.QuitMsg, got %T", cmd2())
-	}
-	if m2.activeTab != TabTimers {
-		t.Errorf("quit should not otherwise mutate model state, activeTab = %d", m2.activeTab)
+	// "q" is typing while busy: it reaches the view, and doesn't quit.
+	_, cmd2 := m.Update(runeKey('q'))
+	if cmd2 != nil {
+		if _, ok := cmd2().(tea.QuitMsg); ok {
+			t.Error("'q' while busy quit the app; only ctrl+c should")
+		}
 	}
 }
 
@@ -439,13 +434,7 @@ func TestRenderTopBar_IdleWhenNoRunningEntry(t *testing.T) {
 // The bottom line carries the view's keys on the left and the latest status
 // on the right; keys that don't fit are dropped whole.
 func TestRenderBottomBar_KeysAndStatus(t *testing.T) {
-	d := newTestDB(t)
-	m, err := New(d)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	m.width, m.height = 140, 40
-	m.timers.SetSize(ContentWidth(140), 36)
+	m := sampleApp(t, 140, 40)
 	m.statusMsg = `Started "Pricing page layout"`
 	line := strings.Split(plainText(m.renderBottomBar()), "\n")[1]
 	for _, want := range []string{" n  new", " space  start/stop", " d  delete", `✓ Started "Pricing page layout"`} {

@@ -9,6 +9,7 @@ import (
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	_ "modernc.org/sqlite"
 )
 
@@ -89,8 +90,11 @@ func TestProjectsSaveForm_BlankNameRejected(t *testing.T) {
 	m := ProjectsModel{mode: projectsModeNewProject, clients: []*model.Client{{ID: 1, Name: "Acme"}}, clientID: 1, inputs: inputs}
 
 	got, cmd := m.saveForm()
-	if got.err == "" {
-		t.Error("want a validation error for a blank name")
+	if got.errs[projFieldName] != errNameRequired {
+		t.Errorf("Name error = %q, want %q", got.errs[projFieldName], errNameRequired)
+	}
+	if _, ok := got.errs[projFieldClient]; ok {
+		t.Error("the client resolves, so it shouldn't have an error")
 	}
 	if cmd != nil {
 		t.Error("want nil cmd on validation failure (no DB touch)")
@@ -104,8 +108,8 @@ func TestProjectsSaveForm_UnresolvedClientRejected(t *testing.T) {
 	m := ProjectsModel{mode: projectsModeNewProject, clients: []*model.Client{{ID: 1, Name: "Acme"}}, inputs: inputs}
 
 	got, cmd := m.saveForm()
-	if got.err == "" {
-		t.Error("want a validation error when the client doesn't resolve")
+	if got.errs[projFieldClient] != errPickListClient {
+		t.Errorf("Client error = %q, want %q", got.errs[projFieldClient], errPickListClient)
 	}
 	if cmd != nil {
 		t.Error("want nil cmd on validation failure (no DB touch)")
@@ -126,7 +130,7 @@ func TestProjectsUpdateForm_ConfirmDeleteDispatch(t *testing.T) {
 	}
 
 	t.Run("y deletes", func(t *testing.T) {
-		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p}, cursor: 0}
+		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p}, cursor: 0, deleteID: p.ID}
 		got, cmd := m.updateForm(runeKey('y'))
 		if got.mode != projectsModeList {
 			t.Errorf("mode after 'y' = %v, want projectsModeList", got.mode)
@@ -146,7 +150,7 @@ func TestProjectsUpdateForm_ConfirmDeleteDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p2}, cursor: 0}
+		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p2}, cursor: 0, deleteID: p2.ID}
 		got, cmd := m.updateForm(runeKey('n'))
 		if got.mode != projectsModeList {
 			t.Errorf("mode after 'n' = %v, want projectsModeList", got.mode)
@@ -521,8 +525,8 @@ func TestProjectsUpdateList_DeleteWithSelection(t *testing.T) {
 	if got.mode != projectsModeConfirmDelete {
 		t.Errorf("mode = %v, want projectsModeConfirmDelete", got.mode)
 	}
-	if got.deleteTarget == "" {
-		t.Error("want a non-empty deleteTarget")
+	if got.deleteFocused {
+		t.Error("want Keep it, not Delete, focused when the confirm opens")
 	}
 }
 
@@ -547,8 +551,13 @@ func TestProjectsUpdateForm_ClientDropdownNavigation(t *testing.T) {
 	}
 	m.rebuildClientMatches()
 
-	// Down moves selection forward and shows the dropdown.
+	// The first down opens the suggestions on the first match; the next
+	// moves the selection.
 	got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyDown})
+	if got.clientSel != 0 || !got.showClientDrop {
+		t.Errorf("first down: clientSel = %d, open = %v; want 0 and open", got.clientSel, got.showClientDrop)
+	}
+	got, _ = got.updateForm(tea.KeyMsg{Type: tea.KeyDown})
 	if got.clientSel != 1 {
 		t.Errorf("clientSel after down = %d, want 1", got.clientSel)
 	}
@@ -586,6 +595,7 @@ func TestProjectsUpdateForm_ConfirmOnClientAppliesSelection(t *testing.T) {
 	}
 	m.inputs[projFieldClient].Focus()
 	m.rebuildClientMatches()
+	m.showClientDrop = true // as typing or ↓ leaves it
 
 	got, cmd := m.updateForm(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd != nil {
@@ -620,19 +630,19 @@ func TestProjectsUpdateForm_ConfirmOnNameDispatchesSave(t *testing.T) {
 		focusedInput: projFieldName,
 	}
 	got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyEnter})
-	if got.err == "" {
+	if got.errs[projFieldName] != errNameRequired {
 		t.Error("want saveForm's blank-name validation error to surface via updateForm dispatch")
 	}
 }
 
 func TestProjectsUpdateForm_Cancel(t *testing.T) {
-	m := ProjectsModel{mode: projectsModeNewProject, inputs: makeProjectInputs(nil, ""), err: "boom"}
+	m := ProjectsModel{mode: projectsModeNewProject, inputs: makeProjectInputs(nil, ""), errs: fieldErrors{projFieldName: "boom"}}
 	got, cmd := m.updateForm(tea.KeyMsg{Type: tea.KeyEsc})
 	if got.mode != projectsModeList {
 		t.Errorf("mode = %v, want projectsModeList", got.mode)
 	}
-	if got.err != "" {
-		t.Errorf("err = %q, want cleared", got.err)
+	if len(got.errs) != 0 {
+		t.Errorf("errs = %v, want cleared", got.errs)
 	}
 	if cmd != nil {
 		t.Error("want nil cmd on cancel")
@@ -656,12 +666,15 @@ func TestProjectsUpdateForm_NextFieldTogglesFocus(t *testing.T) {
 		t.Error("dropdown should be hidden once focus leaves the client field")
 	}
 
-	got2, _ := got.updateForm(tea.KeyMsg{Type: tea.KeyTab})
-	if got2.focusedInput != projFieldClient {
-		t.Errorf("focusedInput after tab from name = %d, want projFieldClient", got2.focusedInput)
+	// Then Save, Cancel, and round to Client again.
+	for _, want := range []int{projFieldSave, projFieldCancel, projFieldClient} {
+		got, _ = got.updateForm(tea.KeyMsg{Type: tea.KeyTab})
+		if got.focusedInput != want {
+			t.Errorf("focusedInput after tab = %d, want %d", got.focusedInput, want)
+		}
 	}
-	if !got2.showClientDrop {
-		t.Error("dropdown should reappear once focus returns to the client field with matches available")
+	if !got.inputs[projFieldClient].Focused() {
+		t.Error("client input should be focused again")
 	}
 }
 
@@ -677,8 +690,8 @@ func TestProjectsUpdateForm_PrevFieldTogglesFocus(t *testing.T) {
 	}
 
 	got2, _ := got.updateForm(tea.KeyMsg{Type: tea.KeyShiftTab})
-	if got2.focusedInput != projFieldName {
-		t.Errorf("focusedInput after shift+tab from client = %d, want projFieldName", got2.focusedInput)
+	if got2.focusedInput != projFieldCancel {
+		t.Errorf("focusedInput after shift+tab from client = %d, want projFieldCancel (wrapped)", got2.focusedInput)
 	}
 }
 
@@ -763,8 +776,8 @@ func TestProjectsSaveForm_CreateError(t *testing.T) {
 	m := ProjectsModel{db: d, mode: projectsModeNewProject, clients: []*model.Client{c}, clientID: c.ID, inputs: inputs}
 
 	got, cmd := m.saveForm()
-	if got.err == "" {
-		t.Error("want a DB error surfaced on duplicate project name")
+	if got.errs[projFieldName] != errProjectTaken {
+		t.Errorf("Name error = %q, want %q on a duplicate project name", got.errs[projFieldName], errProjectTaken)
 	}
 	if cmd != nil {
 		t.Error("want nil cmd when CreateProject fails")
@@ -790,7 +803,7 @@ func TestProjectsSaveForm_EditSuccess(t *testing.T) {
 	m := ProjectsModel{
 		db: d, mode: projectsModeEditProject,
 		clients: []*model.Client{c}, projects: []*model.Project{p}, cursor: 0,
-		clientID: c.ID, inputs: inputs,
+		clientID: c.ID, inputs: inputs, editingID: p.ID,
 	}
 
 	got, cmd := m.saveForm()
@@ -830,39 +843,62 @@ func TestProjectsSaveForm_EditError(t *testing.T) {
 	m := ProjectsModel{
 		db: d, mode: projectsModeEditProject,
 		clients: []*model.Client{c}, projects: []*model.Project{p2}, cursor: 0,
-		clientID: c.ID, inputs: inputs,
+		clientID: c.ID, inputs: inputs, editingID: p2.ID,
 	}
 
 	got, cmd := m.saveForm()
-	if got.err == "" {
-		t.Error("want a DB error surfaced on duplicate project name during update")
+	if got.errs[projFieldName] != errProjectTaken {
+		t.Errorf("Name error = %q, want %q on a duplicate name during update", got.errs[projFieldName], errProjectTaken)
 	}
 	if cmd != nil {
 		t.Error("want nil cmd when UpdateProject fails")
 	}
+	// The refused name mustn't reach the list, which shares the project.
+	if got.projects[0].Name != "App" {
+		t.Errorf("list shows %q after a refused rename, want App", got.projects[0].Name)
+	}
 	_ = p1
 }
 
-func TestProjectsSaveForm_EditWithNoSelectedProjectResetsMode(t *testing.T) {
+// Edit project saves to the project it opened for, even when a reload
+// under it moves the cursor; when that project is gone it closes and
+// says so.
+func TestProjectsEditForm_SavesToTheProjectItOpenedFor(t *testing.T) {
 	d := newTestDB(t)
-	c, err := d.CreateClient("Acme", 100)
-	if err != nil {
-		t.Fatal(err)
+	c, _ := d.CreateClient("Acme", 0)
+	webP, _ := d.CreateProject(c.ID, "Web")
+	appP, _ := d.CreateProject(c.ID, "App")
+	web, _ := d.GetProject(webP.ID) // with its client, as the tab loads them
+	app, _ := d.GetProject(appP.ID)
+	m := ProjectsModel{db: d, clients: []*model.Client{c}, projects: []*model.Project{web, app}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('e')) // on Web
+	m, _ = m.Update(projectsDataMsg{clients: []*model.Client{c}, projects: []*model.Project{app, web}})
+	m.inputs[projFieldName].SetValue("Website")
+	got, _ := m.saveForm()
+	if got.mode != projectsModeList {
+		t.Fatalf("mode = %v, errs %v; want it saved", got.mode, got.errs)
 	}
-	inputs := makeProjectInputs(nil, "")
-	inputs[projFieldName].SetValue("Website")
-	m := ProjectsModel{
-		db: d, mode: projectsModeEditProject,
-		clients: []*model.Client{c}, projects: nil, cursor: 0,
-		clientID: c.ID, inputs: inputs,
+	if p, _ := d.GetProject(web.ID); p.Name != "Website" {
+		t.Errorf("Web is now %q, want Website", p.Name)
+	}
+	if p, _ := d.GetProject(app.ID); p.Name != "App" {
+		t.Errorf("App is now %q, want it untouched", p.Name)
 	}
 
-	got, cmd := m.saveForm()
-	if got.mode != projectsModeList {
-		t.Errorf("mode = %v, want projectsModeList", got.mode)
+	m, _ = got.updateList(runeKey('e'))
+	if err := d.DeleteProject(m.editingID); err != nil {
+		t.Fatal(err)
 	}
-	if cmd != nil {
-		t.Error("want nil cmd when there is no selected project to update")
+	got, cmd := m.saveForm()
+	if got.mode != projectsModeList || cmd == nil {
+		t.Fatalf("mode %v; want the form closed when its project is gone", got.mode)
+	}
+	found := false
+	for _, msg := range runCmd(t, cmd) {
+		found = found || msg == ErrMsg(errProjectGone)
+	}
+	if !found {
+		t.Errorf("want %q", errProjectGone)
 	}
 }
 
@@ -901,7 +937,7 @@ func TestProjectsDoDelete_Success(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p1, p2}, cursor: 1}
+	m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p1, p2}, cursor: 1, deleteID: p2.ID}
 	got, cmd := m.doDelete()
 	if got.mode != projectsModeList {
 		t.Errorf("mode = %v, want projectsModeList", got.mode)
@@ -932,14 +968,28 @@ func TestProjectsDoDelete_CursorStaysAtZero(t *testing.T) {
 	}
 }
 
-func TestProjectsDoDelete_NoSelectionIsNoop(t *testing.T) {
-	m := ProjectsModel{mode: projectsModeConfirmDelete}
+func TestProjectsDoDelete_GoneProjectSaysSo(t *testing.T) {
+	// The loaded list still has the project; the database doesn't.
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	p, _ := d.CreateProject(c.ID, "Web")
+	m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p}, deleteID: p.ID}
+	if err := d.DeleteProject(p.ID); err != nil {
+		t.Fatal(err)
+	}
 	got, cmd := m.doDelete()
 	if got.mode != projectsModeList {
 		t.Errorf("mode = %v, want projectsModeList", got.mode)
 	}
-	if cmd != nil {
-		t.Error("want nil cmd when there is nothing to delete")
+	found := false
+	for _, msg := range runCmd(t, cmd) {
+		found = found || msg == ErrMsg(errProjectGone)
+		if s, ok := msg.(StatusMsg); ok {
+			t.Errorf("status %q for a project already gone", s)
+		}
+	}
+	if !found {
+		t.Errorf("want %q when the project is gone", errProjectGone)
 	}
 }
 
@@ -1048,23 +1098,28 @@ func TestProjectsView_ErrorLine(t *testing.T) {
 
 // ── viewForm ──────────────────────────────────────────────────────────────────
 
-func TestProjectsViewForm_ConfirmDeleteDelegates(t *testing.T) {
-	m := ProjectsModel{mode: projectsModeConfirmDelete, deleteTarget: `project "Website"`, width: 100}
-	got := m.viewForm()
-	if !strings.Contains(got, "Website") {
-		t.Errorf("viewForm() in confirm-delete mode = %q, want it to mention the delete target", got)
+func viewText(lines []string) string { return ansi.Strip(strings.Join(lines, "\n")) }
+
+func TestProjectsView_ConfirmDeleteNamesProjectAndClient(t *testing.T) {
+	p := &model.Project{ID: 1, Name: "Website", Client: &model.Client{Name: "Acme"}}
+	m := ProjectsModel{mode: projectsModeConfirmDelete, projects: []*model.Project{p}, deleteID: p.ID, width: 100, height: 30}
+	got := ansi.Strip(m.View())
+	for _, want := range []string{"Delete project?", "“Website”", "Acme", "Its time entries go too.", "Keep it"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("View() in confirm-delete mode missing %q; got %q", want, got)
+		}
 	}
 }
 
 func TestProjectsViewForm_TitlesByMode(t *testing.T) {
-	newM := ProjectsModel{mode: projectsModeNewProject, inputs: makeProjectInputs(nil, ""), width: 100}
-	if got := newM.viewForm(); !strings.Contains(got, "New Project") {
-		t.Errorf("viewForm() in new mode = %q, want it to contain %q", got, "New Project")
+	newM := ProjectsModel{mode: projectsModeNewProject, inputs: makeProjectInputs(nil, ""), width: 100, height: 30}
+	if got := viewText(newM.viewForm(96, 28)); !strings.Contains(got, "New project") {
+		t.Errorf("viewForm() in new mode = %q, want it to contain %q", got, "New project")
 	}
 
-	editM := ProjectsModel{mode: projectsModeEditProject, inputs: makeProjectInputs(nil, ""), width: 100}
-	if got := editM.viewForm(); !strings.Contains(got, "Edit Project") {
-		t.Errorf("viewForm() in edit mode = %q, want it to contain %q", got, "Edit Project")
+	editM := ProjectsModel{mode: projectsModeEditProject, inputs: makeProjectInputs(nil, ""), width: 100, height: 30}
+	if got := viewText(editM.viewForm(96, 28)); !strings.Contains(got, "Edit project") {
+		t.Errorf("viewForm() in edit mode = %q, want it to contain %q", got, "Edit project")
 	}
 }
 
@@ -1078,21 +1133,31 @@ func TestProjectsViewForm_DropdownRenders(t *testing.T) {
 	}
 	m.rebuildClientMatches()
 
-	got := m.viewForm()
-	if !strings.Contains(got, "Acme") || !strings.Contains(got, "Beta") {
-		t.Errorf("viewForm() with dropdown open = %q, want both client names listed", got)
+	got := viewText(m.viewForm(96, 28))
+	if !strings.Contains(got, "Acme") || !strings.Contains(got, "Beta") || !strings.Contains(got, "↑↓ choose · enter pick") {
+		t.Errorf("viewForm() with suggestions open = %q, want both client names listed", got)
 	}
 }
 
-func TestProjectsViewForm_ErrorLine(t *testing.T) {
-	m := ProjectsModel{mode: projectsModeNewProject, inputs: makeProjectInputs(nil, ""), width: 100, err: "bad input"}
-	got := m.viewForm()
-	if !strings.Contains(got, "bad input") {
-		t.Errorf("viewForm() = %q, want the error message rendered", got)
+func TestProjectsViewForm_ErrorsSitUnderTheirFields(t *testing.T) {
+	m := ProjectsModel{mode: projectsModeNewProject, inputs: makeProjectInputs(nil, ""), width: 100}
+	m, _ = m.saveForm()
+	if m.FieldErrors() != 2 {
+		t.Fatalf("FieldErrors() = %d, want 2 (Client and Name)", m.FieldErrors())
+	}
+	lines := strings.Split(viewText(m.viewForm(96, 28)), "\n")
+	for _, c := range []struct{ label, msg string }{{"Client", errPickClient}, {"Name", errNameRequired}} {
+		found := false
+		for i, l := range lines[:len(lines)-1] {
+			if strings.Contains(l, c.label) && strings.Contains(lines[i+1], "✕ "+c.msg) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("want %q under %s; got %q", "✕ "+c.msg, c.label, lines)
+		}
 	}
 }
-
-// ── renderField (exercised through viewForm for both focus states) ───────────
 
 func TestProjectsRenderField_FocusedAndUnfocused(t *testing.T) {
 	inputs := makeProjectInputs(nil, "")
@@ -1100,8 +1165,93 @@ func TestProjectsRenderField_FocusedAndUnfocused(t *testing.T) {
 	inputs[projFieldName].SetValue("Website")
 	m := ProjectsModel{mode: projectsModeNewProject, inputs: inputs, focusedInput: projFieldClient, width: 100}
 
-	got := m.viewForm()
+	got := viewText(m.viewForm(96, 28))
 	if !strings.Contains(got, "Acme") || !strings.Contains(got, "Website") {
 		t.Errorf("viewForm() = %q, want both field values rendered regardless of focus", got)
+	}
+}
+
+// The confirm deletes the project it opened for, even when a reload under
+// it moves the cursor; when that project is gone, it closes and says so.
+func TestProjectsConfirm_DeletesTheProjectItOpenedFor(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	web, _ := d.CreateProject(c.ID, "Web")
+	app, _ := d.CreateProject(c.ID, "App")
+	m := ProjectsModel{db: d, projects: []*model.Project{web, app}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('d')) // on Web
+	m, _ = m.Update(projectsDataMsg{clients: []*model.Client{c}, projects: []*model.Project{app, web}})
+	_, cmd := m.updateConfirm(runeKey('y'))
+	if cmd == nil {
+		t.Fatal("want the delete to run")
+	}
+	projects, _ := d.ListProjects(0)
+	if len(projects) != 1 || projects[0].ID != app.ID {
+		t.Errorf("projects = %v, want only App left", projects)
+	}
+
+	m = ProjectsModel{db: d, projects: []*model.Project{app}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('d'))
+	got, cmd := m.Update(projectsDataMsg{clients: []*model.Client{c}})
+	if got.mode != projectsModeList || cmd == nil || cmd() != ErrMsg(errProjectGone) {
+		t.Errorf("mode %v; want the confirm closed with %q when its project is gone", got.mode, errProjectGone)
+	}
+}
+
+// An exact client name wins on tab over a name that sorts before it
+// ("ACME Corp" before "Acme" in the database's order).
+func TestProjectsForm_ExactClientNameWins(t *testing.T) {
+	d := newTestDB(t)
+	corp, _ := d.CreateClient("ACME Corp", 0)
+	acme, _ := d.CreateClient("Acme", 0)
+	clients, _ := d.ListClients()
+	if clients[0].ID != corp.ID {
+		t.Fatalf("setup: want ACME Corp listed first, got %q", clients[0].Name)
+	}
+	m := ProjectsModel{db: d, clients: clients, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('n'))
+	for _, r := range "Acme" {
+		m, _ = m.updateForm(runeKey(r))
+	}
+	m, _ = m.updateForm(tea.KeyMsg{Type: tea.KeyTab})
+	if m.clientID != acme.ID || m.inputs[projFieldClient].Value() != "Acme" {
+		t.Errorf("Client = %q (id %d), want Acme", m.inputs[projFieldClient].Value(), m.clientID)
+	}
+}
+
+// esc and n keep, in every confirm.
+func TestConfirms_NKeeps(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	cm := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, deleteID: c.ID}
+	if got, cmd := cm.updateConfirm(runeKey('n')); got.mode != clientModeList || cmd != nil {
+		t.Errorf("Clients: n gave mode %v, cmd %v; want kept", got.mode, cmd)
+	}
+	tm, _, _ := confirmTimers(t)
+	tm, _ = tm.updateList(runeKey('d'))
+	if got, cmd := tm.updateConfirm(runeKey('n')); got.mode != timersModeList || cmd != nil {
+		t.Errorf("Timers: n gave mode %v, cmd %v; want kept", got.mode, cmd)
+	}
+	if clients, _ := d.ListClients(); len(clients) != 1 {
+		t.Error("n deleted the client")
+	}
+}
+
+// "Acme" picks Acme over acme in the Project form too.
+func TestProjectsForm_ExactCaseWinsOverOtherCase(t *testing.T) {
+	d := newTestDB(t)
+	upper, _ := d.CreateClient("Acme", 0)
+	lower, _ := d.CreateClient("acme", 0)
+	clients, _ := d.ListClients()
+	for typed, want := range map[string]int64{"Acme": upper.ID, "acme": lower.ID} {
+		m := ProjectsModel{db: d, clients: clients, width: 100, height: 30}
+		m, _ = m.updateList(runeKey('n'))
+		for _, r := range typed {
+			m, _ = m.updateForm(runeKey(r))
+		}
+		m, _ = m.updateForm(tea.KeyMsg{Type: tea.KeyTab})
+		if m.clientID != want {
+			t.Errorf("typed %q: client %d, want %d", typed, m.clientID, want)
+		}
 	}
 }

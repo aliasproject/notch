@@ -38,13 +38,20 @@ var Default = Palette{
 	// Wordmark, the elapsed-time digits, emphasis in headings. Aether's
 	// bright_blue.
 	Highlight: "#AFCFFF",
+	// TUI: the screen behind a modal, redrawn as plain text in this colour on
+	// bg. It's inactive, so WCAG 1.4.3 exempts it (1.88:1). An aliasOS theme, or
+	// a theme.conf that sets bg or border without a backdrop, gets border mixed
+	// 60% over bg.
+	Backdrop: "#3E464C",
 }
 
 // Status and brand glyphs.
 const (
 	// The mark before the notch wordmark.
 	GlyphWordmark = "◷"
-	// The selected row's cursor in the TUI gutter, in primary.
+	// The selected row's cursor in the TUI gutter, in primary; also the focus
+	// mark before a form field or button, and the mark on the selected
+	// suggestion (in bg on primary).
 	GlyphCursor = "▌"
 	// The dot in the footer: in the running pill, and in subtle when idle.
 	GlyphLive = "●"
@@ -132,3 +139,57 @@ const HeroRows = 6
 // takes, borders included: the task and elapsed time, then the place and
 // today's total.
 const HeroRowsCompact = 4
+
+// ModalWidth (tui-modal-width). TUI: a form modal's width, borders included
+// (New timer, Edit entry, the client and project forms). A narrower body gets
+// a modal as wide as the body.
+const ModalWidth = 70
+
+// ModalIndent (tui-modal-indent). TUI: blank columns inside a modal's border
+// before its labels and buttons, and after its fields.
+const ModalIndent = 3
+
+// ModalLabel (tui-modal-label). TUI: a form modal's label column (Task,
+// Client, Rate ($/h)). The focus mark (glyph-cursor) follows it, then the
+// field.
+const ModalLabel = 11
+
+// SuggestWidth (tui-suggest-width). TUI: the suggestions box under a Client
+// or Project field, borders included; never wider than the field.
+const SuggestWidth = 30
+
+// SuggestRows (tui-suggest-rows). TUI: the most suggestions the box shows at
+// once; the arrow keys scroll through the rest.
+const SuggestRows = 5
+
+// ConfirmWidth (tui-confirm-width). TUI: the delete confirm's width, borders
+// included.
+const ConfirmWidth = 56
+
+// KeysCol (tui-keys-col). TUI: one column of the ? keys sheet: the key cap, a
+// space and its label.
+const KeysCol = 28
+
+// KeysCap (tui-keys-cap). TUI: the key-cap column in the ? keys sheet, room
+// for the shift+tab cap.
+const KeysCap = 11
+
+// KeysGap (tui-keys-gap). TUI: blank columns between the ? keys sheet's
+// columns.
+const KeysGap = 2
+
+// KeysCols (tui-keys-cols). TUI: the most columns the ? keys sheet uses; it
+// drops to fewer when the body is too narrow for them.
+const KeysCols = 3
+
+// ModalMinWidth (tui-modal-min-width). TUI: the narrowest a modal gets,
+// border included, however narrow the body is.
+const ModalMinWidth = 20
+
+// StripMin (tui-strip-min). TUI: the narrowest a form field's bg_alt strip
+// gets in a modal.
+const StripMin = 8
+
+// FieldWidth (tui-field-width). TUI: a form field's width when the form
+// opens; the modal sets it to its strip's width each time it draws.
+const FieldWidth = 44

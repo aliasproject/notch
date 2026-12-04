@@ -14,6 +14,7 @@ window.notchTokens = {
     bgalt: '#252E35',
     line: '#5F6468',
     highlight: '#AFCFFF',
+    backdrop: '#3E464C',
     surface: '#111D26',
     codebg: '#0A1319',
     kbdfill: 'rgba(255,255,255,0.03)',

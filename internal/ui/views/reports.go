@@ -47,13 +47,11 @@ type ReportsModel struct {
 	entriesCursor int // index into the selected row's entries, in reportsModeEntries; see clampEntriesOffset
 	entriesOffset int // scroll offset within entries; see clampEntriesOffset
 
-	// editForm/editFormErr back reportsModeEditEntry — populated from
-	// reportsOpenEditMsg, driven by updateTimerFormFields/viewTimerForm
-	// (shared with TimersModel's own form; see updateTimerFormFields' doc
-	// comment in timers.go for why those are free functions rather than
-	// TimersModel methods).
-	editForm    timerForm
-	editFormErr string
+	// editForm backs reportsModeEditEntry: the Edit entry form, filled
+	// from reportsOpenEditMsg and shared with the Timers tab (see
+	// updateTimerFormFields in timer_form.go). Its field errors live in
+	// editForm.errs.
+	editForm timerForm
 
 	fromInput textinput.Model
 	toInput   textinput.Model
@@ -106,12 +104,7 @@ func (m ReportsModel) Help() []Hotkey {
 	case reportsModeEntries:
 		return []Hotkey{{"↑ / ↓", "navigate"}, {"e", "edit"}, {"esc", "back"}}
 	case reportsModeEditEntry:
-		return []Hotkey{
-			{"tab / shift+tab", "move"},
-			{"↑ / ↓", "dropdown"},
-			{"enter", "confirm"},
-			{"esc", "cancel"},
-		}
+		return m.editForm.help("Save")
 	default:
 		return []Hotkey{
 			{"↑ / ↓", "navigate"},
@@ -334,12 +327,11 @@ func (m ReportsModel) updateEntries(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 func (m ReportsModel) updateEditEntry(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 	action, cmd := updateTimerFormFields(&m.editForm, msg)
 	switch action {
-	case "cancel":
+	case formCancel:
 		m.mode = reportsModeEntries
-		m.editFormErr = ""
 		return m, nil
-	case "submit":
-		return m.submitEditEntry()
+	case formSubmit:
+		return m.submitEditEntry(time.Now())
 	}
 	return m, cmd
 }
@@ -347,16 +339,19 @@ func (m ReportsModel) updateEditEntry(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 // submitEditEntry validates the edit form and, if valid, writes the change
 // and reloads this report's rows so the table/entries list reflects it —
 // the Reports-side counterpart to TimersModel.submitForm's edit branch,
-// sharing the same validateTimerForm/submitEditEntryCmd.
-func (m ReportsModel) submitEditEntry() (ReportsModel, tea.Cmd) {
-	v, errMsg := validateTimerForm(m.editForm)
-	if errMsg != "" {
-		m.editFormErr = errMsg
+// sharing the same validateTimerForm and submitEdit.
+func (m ReportsModel) submitEditEntry(now time.Time) (ReportsModel, tea.Cmd) {
+	v, errs := validateTimerForm(m.editForm, now)
+	if len(errs) > 0 {
+		m.editForm.errs = errs
 		return m, nil
 	}
-	m.mode = reportsModeEntries
-	m.editFormErr = ""
-	return m, submitEditEntryCmd(m.db, m.editForm.entryID, v, m.loadCmd())
+	m.editForm.errs = nil
+	closeForm, cmd := m.editForm.submitEdit(m.db, v, m.loadCmd())
+	if closeForm {
+		m.mode = reportsModeEntries
+	}
+	return m, cmd
 }
 
 // reportsOpenEditMsg carries the data needed to populate the edit-entry
@@ -401,27 +396,10 @@ func (m ReportsModel) handleOpenEditEntry(msg reportsOpenEditMsg) ReportsModel {
 	}
 
 	f := newTimerForm(msg.clients, msg.projects)
-	f.entryID = e.ID
-	f.inputs[fieldTask].SetValue(e.Task)
-	f.inputs[fieldNotes].SetValue(e.Notes)
-	f.inputs[fieldStart].SetValue(e.StartTime.Local().Format("2006-01-02 15:04"))
-	if e.EndTime != nil {
-		f.inputs[fieldEnd].SetValue(e.EndTime.Local().Format("2006-01-02 15:04"))
-	}
-	if e.Project != nil {
-		f.projectID = e.Project.ID
-		f.inputs[fieldProject].SetValue(e.Project.Name)
-		if e.Project.Client != nil {
-			f.clientID = e.Project.Client.ID
-			f.inputs[fieldClient].SetValue(e.Project.Client.Name)
-		}
-	}
-	f.rebuildClientMatches()
-	f.rebuildProjectMatches()
+	f.fill(e)
 
 	m.editForm = f
 	m.mode = reportsModeEditEntry
-	m.editFormErr = ""
 	return m
 }
 
@@ -499,7 +477,8 @@ func (m ReportsModel) View() string {
 	// see updateTimerFormFields' doc comment for why the form logic lives
 	// as free functions rather than TimersModel methods.
 	if m.mode == reportsModeEditEntry {
-		return viewTimerForm(m.editForm, m.editFormErr, "Save")
+		w, h := usableWidth(m.width), max(1, m.height-2)
+		return modalOver(m.renderEntriesView(), w, h, m.editForm.view(w, h, "Save"))
 	}
 
 	var sb strings.Builder
@@ -771,7 +750,7 @@ func (m ReportsModel) renderTotals() string {
 
 	cards := m.renderSummaryCards(totalHours, totalEarnings, totalEntries, totalInvoiced, totalPaid)
 
-	// Plain "\n" join, not lipgloss.JoinVertical — see renderConfirmDelete in
+	// Plain "\n" join, not lipgloss.JoinVertical — see padCellToTwoLines in
 	// common.go for why: JoinVertical would pad the narrower `cards` line(s) to
 	// the divider's width using unstyled spaces, punching a hole to their right.
 	return divider + "\n" + totals + "\n\n" + cards
@@ -790,7 +769,7 @@ func (m ReportsModel) renderSummaryCards(hours, earned float64, entries, invoice
 		// The box style itself carries Background(cBg): lipgloss's own Padding
 		// fill (and the fill it adds to left-align the shorter of label/value)
 		// respects the style's background, unlike lipgloss.JoinVertical's raw
-		// unstyled padding — see renderConfirmDelete in common.go. Margin is a
+		// unstyled padding — see padCellToTwoLines in common.go. Margin is a
 		// *separate* property in lipgloss (MarginBackground, distinct from
 		// Background) and defaults to no color at all, so MarginRight needs its
 		// own explicit background or the gap between cards shows the terminal's
@@ -1025,4 +1004,13 @@ func (m ReportsModel) renderEntriesView() string {
 	}
 
 	return header + "\n\n" + tableStr + "\n\n" + detail
+}
+
+// FieldErrors is how many fields of the Edit entry form need fixing, for
+// the app's status line.
+func (m ReportsModel) FieldErrors() int {
+	if m.mode == reportsModeEditEntry {
+		return len(m.editForm.errs)
+	}
+	return 0
 }

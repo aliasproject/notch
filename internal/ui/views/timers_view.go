@@ -880,6 +880,9 @@ func (m TimersModel) viewList() string {
 func (m TimersModel) viewListAt(now time.Time) string {
 	m.clampOffset() // m is a copy: this only aligns the window drawn here
 	w := m.innerWidth()
+	if m.firstRun() {
+		return m.viewFirstRun()
+	}
 	var out []string
 	if m.wide() {
 		out = m.heroWide(w, now)
@@ -923,12 +926,7 @@ func (m TimersModel) viewListAt(now time.Time) string {
 	}
 	body := strings.Join(out, "\n")
 
-	switch {
-	case m.mode == timersModeConfirmDelete:
-		if e := m.selectedEntry(); e != nil {
-			body = centerOverlay(body, renderConfirmModal(fmt.Sprintf(`Delete "%s"?`, truncate(e.Task, 44))))
-		}
-	case m.detailOpen && !m.wide():
+	if m.detailOpen && !m.wide() {
 		if e := m.selectedEntry(); e != nil {
 			if box := m.renderDetailBox(e, theme.DetailWidth, m.innerHeight(), now); box != nil {
 				body = centerOverlay(body, strings.Join(box, "\n"))
@@ -938,12 +936,59 @@ func (m TimersModel) viewListAt(now time.Time) string {
 	return body
 }
 
+// viewEmptyState is the list's place when the range shows no entries.
 func (m TimersModel) viewEmptyState() string {
-	if len(m.entries) == 0 {
-		return StyleTitle.Render("No entries yet.") + "\n\n" +
-			StyleMuted.Render("Press n to start your first timer.") + "\n" +
-			StyleMuted.Render("Client and project can be created right from the form.")
-	}
 	return StyleTitle.Render("No entries for this range.") + "\n\n" +
 		StyleMuted.Render("Press t for today, a for all time, or f to pick a custom range.")
+}
+
+// firstRunMark is the stopwatch drawn on the first-run screen.
+var firstRunMark = []string{
+	"  ╭───╮  ",
+	" ╭┴───┴╮ ",
+	" │  ╷  │ ",
+	" │  ╰─ │ ",
+	" ╰─────╯ ",
+}
+
+// viewFirstRun fills the tab before anything has been tracked: the mark,
+// one sentence, one action, and a tip, centred.
+func (m TimersModel) viewFirstRun() string {
+	w, h := m.innerWidth(), m.innerHeight()
+	center := func(s string, fg lipgloss.Color, bg lipgloss.Color, bold bool) string {
+		s = truncate(s, w)
+		left := (w - ansi.StringWidth(s)) / 2
+		return blankLine(left) + renderSegs(cBg, seg{s: s, fg: fg, bg: bg, bold: bold}) + blankLine(w-left-ansi.StringWidth(s))
+	}
+	var rows []boxRow
+	for _, l := range firstRunMark {
+		rows = append(rows, boxRow{center(l, cHighlight, "", false), dropKeep})
+	}
+	rows = append(rows,
+		boxRow{blankLine(w), dropGap}, boxRow{blankLine(w), dropMargin},
+		boxRow{center("Nothing tracked yet", cText, "", true), dropKeep},
+		boxRow{blankLine(w), dropGap},
+	)
+	for _, l := range wrapWords("Press n to start your first timer. Clients and projects are created as you type.", w) {
+		rows = append(rows, boxRow{center(l, cDim, "", false), dropKeep})
+	}
+	rows = append(rows,
+		boxRow{blankLine(w), dropGap}, boxRow{blankLine(w), dropMargin},
+		boxRow{center("  n  New timer  ", cBg, cPrimary, true), dropKeep},
+		boxRow{blankLine(w), dropGap}, boxRow{blankLine(w), dropMargin},
+	)
+	for _, l := range wrapWords("Tip: the aliasOS bar widget starts and stops these timers too.", w) {
+		rows = append(rows, boxRow{center(l, cSubtle, "", false), dropHint})
+	}
+	lines := fitRows(rows, h)
+	top := max(0, (h-len(lines))/2)
+	out := make([]string, 0, h)
+	for range top {
+		out = append(out, blankLine(w))
+	}
+	out = append(out, lines...)
+	for len(out) < h {
+		out = append(out, blankLine(w))
+	}
+	return strings.Join(out, "\n")
 }

@@ -1,6 +1,7 @@
 package views
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // ── Modes ─────────────────────────────────────────────────────────────────────
@@ -23,20 +23,6 @@ const (
 	timersModeEdit
 	timersModeConfirmDelete
 	timersModeFilter
-)
-
-// ── Form field indices ────────────────────────────────────────────────────────
-
-const (
-	fieldTask    = 0
-	fieldClient  = 1
-	fieldProject = 2
-	fieldStart   = 3 // edit mode only — see timerForm.entryID
-	fieldEnd     = 4 // edit mode only — see timerForm.entryID
-	fieldNotes   = 5
-	fieldSave    = 6
-	fieldCancel  = 7
-	fieldCount   = 8
 )
 
 // ── Key bindings ──────────────────────────────────────────────────────────────
@@ -83,229 +69,6 @@ var timersKeys = timersKeyMap{
 	Cancel:    key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 }
 
-// Dropdown navigation inside the timer form. Deliberately arrow-only: the
-// list keymap above aliases j/k to Up/Down (vim-style), and reusing those
-// bindings while a text input has focus swallows the letters j and k
-// instead of typing them.
-var (
-	dropdownUp   = key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "up"))
-	dropdownDown = key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "down"))
-)
-
-// ── Dropdown item ─────────────────────────────────────────────────────────────
-
-type dropdownItem struct {
-	id    int64 // 0 = "(create new)"
-	label string
-}
-
-// ── Form ──────────────────────────────────────────────────────────────────────
-
-// timerForm holds all state for the new/edit timer form.
-// Client and project fields support live fuzzy filtering and inline creation.
-type timerForm struct {
-	entryID int64 // 0 = new
-
-	inputs   [fieldCount]textinput.Model
-	focusIdx int
-
-	// client dropdown
-	allClients    []*model.Client
-	clientMatches []dropdownItem
-	clientSel     int   // index into clientMatches
-	clientID      int64 // 0 = will be created from input text
-
-	// project dropdown
-	allProjects    []*model.Project
-	projectMatches []dropdownItem
-	projectSel     int
-	projectID      int64 // 0 = will be created from input text
-
-	showClientDrop  bool
-	showProjectDrop bool
-}
-
-func newTimerForm(clients []*model.Client, projects []*model.Project) timerForm {
-	var inputs [fieldCount]textinput.Model
-	inputs[fieldTask] = makeTextInput("What are you working on?", 200, 44)
-	inputs[fieldClient] = makeTextInput("Client name (or leave blank)", 64, 44)
-	inputs[fieldProject] = makeTextInput("Project name (or leave blank)", 64, 44)
-	// Width 44 (not something tighter around CharLimit's 16) to match every
-	// other field in this form: ti.Width caps the placeholder-rendering
-	// budget independently of the outer 48-wide box, so a narrower value
-	// here doesn't gain anything (CharLimit already caps typed length) and
-	// was truncating End's 34-character placeholder even though the box
-	// had plenty of room.
-	inputs[fieldStart] = makeTextInput("YYYY-MM-DD HH:MM", 16, 44)
-	inputs[fieldEnd] = makeTextInput("YYYY-MM-DD HH:MM (blank = running)", 16, 44)
-	inputs[fieldNotes] = makeTextInput("Notes (optional)", 500, 44)
-	inputs[fieldTask].Focus()
-
-	f := timerForm{
-		inputs:      inputs,
-		focusIdx:    fieldTask,
-		allClients:  clients,
-		allProjects: projects,
-	}
-	f.rebuildClientMatches()
-	f.rebuildProjectMatches()
-	return f
-}
-
-// rebuildClientMatches filters allClients by the current client input text.
-func (f *timerForm) rebuildClientMatches() {
-	query := strings.ToLower(strings.TrimSpace(f.inputs[fieldClient].Value()))
-	f.clientMatches = nil
-
-	for _, c := range f.allClients {
-		if query == "" || strings.Contains(strings.ToLower(c.Name), query) {
-			f.clientMatches = append(f.clientMatches, dropdownItem{id: c.ID, label: c.Name})
-		}
-	}
-
-	// Always offer "create new" if typed text doesn't exactly match an existing name
-	exactMatch := false
-	for _, c := range f.allClients {
-		if strings.EqualFold(c.Name, query) {
-			exactMatch = true
-			break
-		}
-	}
-	if query != "" && !exactMatch {
-		f.clientMatches = append(f.clientMatches, dropdownItem{id: 0, label: fmt.Sprintf(`+ Create "%s"`, f.inputs[fieldClient].Value())})
-	}
-
-	// clamp selection
-	if f.clientSel >= len(f.clientMatches) {
-		f.clientSel = 0
-	}
-}
-
-// rebuildProjectMatches filters allProjects by current text, scoped to selected client.
-func (f *timerForm) rebuildProjectMatches() {
-	query := strings.ToLower(strings.TrimSpace(f.inputs[fieldProject].Value()))
-	f.projectMatches = nil
-
-	for _, p := range f.allProjects {
-		// If a client is selected, only show that client's projects
-		if f.clientID != 0 && p.ClientID != f.clientID {
-			continue
-		}
-		if query == "" || strings.Contains(strings.ToLower(p.Name), query) {
-			label := p.Name
-			if f.clientID == 0 && p.Client != nil {
-				label = fmt.Sprintf("%s › %s", p.Client.Name, p.Name)
-			}
-			f.projectMatches = append(f.projectMatches, dropdownItem{id: p.ID, label: label})
-		}
-	}
-
-	// Offer "create new" if typed text doesn't exactly match
-	exactMatch := false
-	for _, p := range f.allProjects {
-		if strings.EqualFold(p.Name, query) {
-			exactMatch = true
-			break
-		}
-	}
-	if query != "" && !exactMatch {
-		f.projectMatches = append(f.projectMatches, dropdownItem{id: 0, label: fmt.Sprintf(`+ Create "%s"`, f.inputs[fieldProject].Value())})
-	}
-
-	if f.projectSel >= len(f.projectMatches) {
-		f.projectSel = 0
-	}
-}
-
-// applyClientSelection commits the highlighted dropdown item to the client field.
-func (f *timerForm) applyClientSelection() {
-	if len(f.clientMatches) == 0 {
-		return
-	}
-	item := f.clientMatches[f.clientSel]
-	if item.id == 0 {
-		// "create new" — keep the typed text, clear ID
-		f.clientID = 0
-		f.clearProject()
-	} else if item.id != f.clientID {
-		f.clearProject()
-		f.clientID = item.id
-		// Find the name and set it
-		for _, c := range f.allClients {
-			if c.ID == item.id {
-				f.inputs[fieldClient].SetValue(c.Name)
-				break
-			}
-		}
-	}
-	f.showClientDrop = false
-	f.rebuildProjectMatches()
-}
-
-// clearProject resets the project field so a stale selection isn't kept when the client changes.
-func (f *timerForm) clearProject() {
-	f.inputs[fieldProject].SetValue("")
-	f.projectID = 0
-	f.projectSel = 0
-}
-
-// applyProjectSelection commits the highlighted dropdown item to the project field.
-func (f *timerForm) applyProjectSelection() {
-	if len(f.projectMatches) == 0 {
-		return
-	}
-	item := f.projectMatches[f.projectSel]
-	if item.id == 0 {
-		f.projectID = 0
-	} else {
-		f.projectID = item.id
-		for _, p := range f.allProjects {
-			if p.ID == item.id {
-				f.inputs[fieldProject].SetValue(p.Name)
-				// also fill client if blank
-				if f.clientID == 0 && p.Client != nil {
-					f.clientID = p.Client.ID
-					f.inputs[fieldClient].SetValue(p.Client.Name)
-				}
-				break
-			}
-		}
-	}
-	f.showProjectDrop = false
-}
-
-// fieldAfterProject returns the field that follows Project in tab order:
-// Start (so the start/end time can be corrected) when editing an existing
-// entry, or straight to Notes for a brand-new timer, which always starts
-// "now" and has no times to edit yet.
-func (f *timerForm) fieldAfterProject() int {
-	if f.entryID != 0 {
-		return fieldStart
-	}
-	return fieldNotes
-}
-
-// fieldBeforeNotes is fieldAfterProject's inverse, for Notes' shift+tab.
-func (f *timerForm) fieldBeforeNotes() int {
-	if f.entryID != 0 {
-		return fieldEnd
-	}
-	return fieldProject
-}
-
-// focusField blurs all inputs then focuses the given one.
-func (f *timerForm) focusField(idx int) {
-	for i := range f.inputs {
-		f.inputs[i].Blur()
-	}
-	f.focusIdx = idx
-	if idx < fieldSave {
-		f.inputs[idx].Focus()
-	}
-	f.showClientDrop = idx == fieldClient && len(f.clientMatches) > 0
-	f.showProjectDrop = idx == fieldProject && len(f.projectMatches) > 0
-}
-
 // ── Model ─────────────────────────────────────────────────────────────────────
 
 type TimersModel struct {
@@ -314,11 +77,19 @@ type TimersModel struct {
 	height   int
 	mode     timersMode
 	entries  []*model.Entry // all entries, as loaded from the DB
+	loaded   bool           // a load has succeeded (see firstRun)
 	filtered []*model.Entry // entries within [dateFrom, dateTo]; see recomputeFiltered
 	cursor   int            // index into filtered
 	offset   int            // index into buildLines() output; see clampOffset
 	form     timerForm
 	err      string
+
+	// The delete confirm: the entry it deletes, whether it came from the
+	// Edit entry form (Keep it goes back there), and whether Delete has
+	// the focus (Keep it has it at first, so a stray enter keeps).
+	deleteID       int64
+	deleteFromForm bool
+	deleteFocused  bool
 
 	// Date-range filter. Both are "YYYY-MM-DD" local calendar dates; "" means
 	// unbounded on that side (dateFrom == dateTo == "" is "all time").
@@ -499,17 +270,6 @@ func parseLocalDate(s string) (t time.Time, ok bool) {
 	return t, err == nil
 }
 
-// parseLocalDateTime parses a "YYYY-MM-DD HH:MM" string in the local zone;
-// ok is false for an empty or unparseable string.
-func parseLocalDateTime(s string) (t time.Time, ok bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return time.Time{}, false
-	}
-	t, err := time.ParseInLocation("2006-01-02 15:04", s, time.Local)
-	return t, err == nil
-}
-
 // rowsBudget returns how many render lines (day headers + entry rows,
 // including a synthesized sticky day header when one is needed — see
 // viewList) fit between the header and the detail pane given the current
@@ -594,18 +354,18 @@ func (m TimersModel) IsBusy() bool {
 // display in the app-level hotkey bar (see app.go renderBottomBar).
 func (m TimersModel) Help() []Hotkey {
 	switch m.mode {
-	case timersModeNew, timersModeEdit:
-		return []Hotkey{
-			{"tab / shift+tab", "move"},
-			{"↑ / ↓", "dropdown"},
-			{"enter", "confirm"},
-			{"esc", "cancel"},
-		}
+	case timersModeNew:
+		return m.form.help(saveAndStart)
+	case timersModeEdit:
+		return m.form.help("Save")
 	case timersModeConfirmDelete:
-		return []Hotkey{{"y", "confirm"}, {"esc", "cancel"}}
+		return []Hotkey{{"y", "delete"}, {"esc", "keep"}}
 	case timersModeFilter:
 		return []Hotkey{{"tab", "switch"}, {"enter", "apply"}, {"esc", "cancel"}}
 	default:
+		if m.firstRun() {
+			return []Hotkey{{"n", "new timer"}}
+		}
 		if !m.wide() {
 			return []Hotkey{
 				{"n", "new"},
@@ -641,13 +401,27 @@ func (m TimersModel) Update(msg tea.Msg) (TimersModel, tea.Cmd) {
 		if e := m.selectedEntry(); e != nil {
 			keepID = e.ID
 		}
-		return m.setEntries(msg, keepID), nil
+		m = m.setEntries(msg, keepID)
+		m.loaded = true
+		// The entry a confirm or Edit entry is about may be gone (another
+		// process deleted it): close them rather than show nothing.
+		gone := (m.mode == timersModeConfirmDelete && m.entryByID(m.deleteID) == nil) ||
+			(m.mode == timersModeEdit && m.entryByID(m.form.entryID) == nil)
+		if gone {
+			m.mode = timersModeList
+			return m, ErrCmd(errEntryGone)
+		}
+		return m, nil
 
 	case timerStartedMsg:
 		// After r or space starts a timer, select the new entry.
+		m.loaded = true
 		return m.setEntries(msg.entries, msg.id), nil
 
 	case openFormMsg:
+		if msg.entryID != 0 && m.entryByID(msg.entryID) == nil {
+			return m, ErrCmd(errEntryGone)
+		}
 		m = m.handleOpenForm(msg)
 		return m, nil
 
@@ -693,8 +467,9 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		}
 
 	case key.Matches(msg, timersKeys.Delete):
-		if len(m.filtered) > 0 {
+		if e := m.selectedEntry(); e != nil {
 			m.mode = timersModeConfirmDelete
+			m.deleteID, m.deleteFromForm, m.deleteFocused = e.ID, false, false
 		}
 
 	case key.Matches(msg, timersKeys.Toggle):
@@ -822,204 +597,52 @@ type openFormMsg struct {
 func (m TimersModel) updateForm(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 	action, cmd := updateTimerFormFields(&m.form, msg)
 	switch action {
-	case "cancel":
+	case formCancel:
 		m.mode = timersModeList
 		m.err = ""
 		return m, nil
-	case "submit":
-		return m.submitForm()
+	case formSubmit:
+		return m.submitForm(time.Now())
+	case formDelete:
+		m.mode = timersModeConfirmDelete
+		m.deleteID, m.deleteFromForm, m.deleteFocused = m.form.entryID, true, false
+		return m, nil
 	}
 	return m, cmd
 }
 
-// updateTimerFormFields handles field navigation, dropdown selection, and
-// text input for a timer/entry form — shared by TimersModel's own New/Edit
-// Timer form and ReportsModel's "edit entry" flow (see
-// ReportsModel.updateEditEntry), so the two forms behave identically and
-// can't drift apart. It's a free function, not a TimersModel method,
-// deliberately: app.go broadcasts every non-key tea.Msg to *all* tabs, not
-// just the active one, so anything routed through TimersModel-specific
-// state or message types here would also fire on the real Timers tab even
-// while editing from Reports. Operating purely on a *timerForm sidesteps
-// that entirely.
-//
-// It doesn't perform Cancel/Save itself, since those differ per caller
-// (TimersModel returns to its list, ReportsModel to its entries view; only
-// TimersModel's Save path can create a brand new entry) — it just signals
-// the caller via the returned action: "cancel", "submit", or "" for an
-// ordinary keystroke.
-func updateTimerFormFields(f *timerForm, msg tea.KeyMsg) (action string, cmd tea.Cmd) {
-	// Always allow cancel
-	if key.Matches(msg, timersKeys.Cancel) {
-		return "cancel", nil
-	}
-
-	switch f.focusIdx {
-
-	// ── Task field ────────────────────────────────────────────────────────────
-	case fieldTask:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.focusField(fieldClient)
-		case msg.Type == tea.KeyShiftTab:
-			f.focusField(fieldSave)
-		case key.Matches(msg, timersKeys.Confirm):
-			f.focusField(fieldClient)
-		default:
-			f.inputs[fieldTask], cmd = f.inputs[fieldTask].Update(msg)
-			return "", cmd
-		}
-
-	// ── Client field ──────────────────────────────────────────────────────────
-	case fieldClient:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.applyClientSelection()
-			f.focusField(fieldProject)
-		case msg.Type == tea.KeyShiftTab:
-			f.applyClientSelection()
-			f.focusField(fieldTask)
-		case key.Matches(msg, timersKeys.Confirm):
-			f.applyClientSelection()
-			f.focusField(fieldProject)
-		case key.Matches(msg, dropdownUp):
-			if f.clientSel > 0 {
-				f.clientSel--
-			}
-			f.showClientDrop = true
-		case key.Matches(msg, dropdownDown):
-			if f.clientSel < len(f.clientMatches)-1 {
-				f.clientSel++
-			}
-			f.showClientDrop = true
-		default:
-			f.inputs[fieldClient], cmd = f.inputs[fieldClient].Update(msg)
-			// Reset resolved ID when user edits the text
-			f.clientID = 0
-			f.clearProject()
-			f.rebuildClientMatches()
-			f.showClientDrop = len(f.clientMatches) > 0
-			f.rebuildProjectMatches()
-			return "", cmd
-		}
-
-	// ── Project field ─────────────────────────────────────────────────────────
-	case fieldProject:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.applyProjectSelection()
-			f.focusField(f.fieldAfterProject())
-		case msg.Type == tea.KeyShiftTab:
-			f.applyProjectSelection()
-			f.focusField(fieldClient)
-		case key.Matches(msg, timersKeys.Confirm):
-			f.applyProjectSelection()
-			f.focusField(f.fieldAfterProject())
-		case key.Matches(msg, dropdownUp):
-			if f.projectSel > 0 {
-				f.projectSel--
-			}
-			f.showProjectDrop = true
-		case key.Matches(msg, dropdownDown):
-			if f.projectSel < len(f.projectMatches)-1 {
-				f.projectSel++
-			}
-			f.showProjectDrop = true
-		default:
-			f.inputs[fieldProject], cmd = f.inputs[fieldProject].Update(msg)
-			f.projectID = 0
-			f.rebuildProjectMatches()
-			f.showProjectDrop = len(f.projectMatches) > 0
-			return "", cmd
-		}
-
-	// ── Start field (edit mode only) ─────────────────────────────────────────
-	case fieldStart:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.focusField(fieldEnd)
-		case msg.Type == tea.KeyShiftTab:
-			f.focusField(fieldProject)
-		case key.Matches(msg, timersKeys.Confirm):
-			f.focusField(fieldEnd)
-		default:
-			f.inputs[fieldStart], cmd = f.inputs[fieldStart].Update(msg)
-			return "", cmd
-		}
-
-	// ── End field (edit mode only) ───────────────────────────────────────────
-	case fieldEnd:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.focusField(fieldNotes)
-		case msg.Type == tea.KeyShiftTab:
-			f.focusField(fieldStart)
-		case key.Matches(msg, timersKeys.Confirm):
-			f.focusField(fieldNotes)
-		default:
-			f.inputs[fieldEnd], cmd = f.inputs[fieldEnd].Update(msg)
-			return "", cmd
-		}
-
-	// ── Notes field ───────────────────────────────────────────────────────────
-	case fieldNotes:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.focusField(fieldSave)
-		case msg.Type == tea.KeyShiftTab:
-			f.focusField(f.fieldBeforeNotes())
-		case key.Matches(msg, timersKeys.Confirm):
-			f.focusField(fieldSave)
-		default:
-			f.inputs[fieldNotes], cmd = f.inputs[fieldNotes].Update(msg)
-			return "", cmd
-		}
-
-	// ── Save button ───────────────────────────────────────────────────────────
-	case fieldSave:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.focusField(fieldCancel)
-		case msg.Type == tea.KeyShiftTab:
-			f.focusField(fieldNotes)
-		case key.Matches(msg, timersKeys.Confirm):
-			return "submit", nil
-		}
-
-	// ── Cancel button ─────────────────────────────────────────────────────────
-	case fieldCancel:
-		switch {
-		case msg.Type == tea.KeyTab:
-			f.focusField(fieldTask)
-		case msg.Type == tea.KeyShiftTab:
-			f.focusField(fieldSave)
-		case key.Matches(msg, timersKeys.Confirm):
-			return "cancel", nil
-		}
-	}
-
-	return "", nil
-}
-
 // ── Confirm delete ────────────────────────────────────────────────────────────
 
+// updateConfirm handles the delete confirm: y deletes and esc keeps,
+// whichever button has the focus; tab and the arrows move it, and enter or
+// space presses it. Keep it has the focus first, so a reflexive enter
+// keeps the entry.
 func (m TimersModel) updateConfirm(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
+	del := false
 	switch {
-	// Deliberately "y"/"Y" only, not the shared Confirm (enter) binding — a
-	// destructive delete shouldn't fire from a reflexive Enter press. Mirrors
-	// clients.go/projects.go's confirm-delete dispatch.
 	case msg.String() == "y", msg.String() == "Y":
-		m.mode = timersModeList
-		m.detailOpen = false
-		e := m.selectedEntry()
-		if e == nil {
-			return m, nil
-		}
-		return m, m.deleteCmd(e.ID)
-	case key.Matches(msg, timersKeys.Cancel):
-		m.mode = timersModeList
+		del = true
+	case key.Matches(msg, timersKeys.Cancel), msg.String() == "n", msg.String() == "N":
+		// esc and n keep it, in every tab's confirm.
+	case msg.Type == tea.KeyTab, msg.Type == tea.KeyShiftTab, msg.Type == tea.KeyLeft, msg.Type == tea.KeyRight:
+		m.deleteFocused = !m.deleteFocused
+		return m, nil
+	case msg.Type == tea.KeyEnter, msg.String() == " ":
+		del = m.deleteFocused
+	default:
+		return m, nil
 	}
-	return m, nil
+	if !del {
+		// Keep it: back to wherever the confirm came from.
+		m.mode = timersModeList
+		if m.deleteFromForm {
+			m.mode = timersModeEdit
+		}
+		return m, nil
+	}
+	m.mode = timersModeList
+	m.detailOpen = false
+	return m, m.deleteCmd(m.deleteID)
 }
 
 // ── Filter update ─────────────────────────────────────────────────────────────
@@ -1073,7 +696,7 @@ func (m TimersModel) stopCmd(id int64) tea.Cmd {
 		}
 		return tea.BatchMsg{
 			func() tea.Msg { return RunningChangedMsg{} },
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Timer stopped") },
 		}
 	}
@@ -1081,16 +704,14 @@ func (m TimersModel) stopCmd(id int64) tea.Cmd {
 
 func (m TimersModel) startCmd(projectID int64, task string) tea.Cmd {
 	return func() tea.Msg {
-		if err := m.db.StopAllRunning(); err != nil {
-			return ErrMsg(err.Error())
-		}
-		e, err := m.db.StartEntry(projectID, task)
+		// AddEntry stops the running timer and starts this one in one write.
+		e, err := m.db.AddEntry(projectID, task, "", time.Now(), nil)
 		if err != nil {
 			return ErrMsg(err.Error())
 		}
 		return tea.BatchMsg{
 			func() tea.Msg { return RunningChangedMsg{} },
-			func() tea.Msg { return timerStartedMsg{entries: mustLoadEntries(m.db), id: e.ID} },
+			loadStartedCmd(m.db, e.ID),
 			func() tea.Msg { return StatusMsg("Timer started") },
 		}
 	}
@@ -1103,7 +724,7 @@ func (m TimersModel) deleteCmd(id int64) tea.Cmd {
 		}
 		return tea.BatchMsg{
 			func() tea.Msg { return RunningChangedMsg{} },
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Entry deleted") },
 		}
 	}
@@ -1127,7 +748,7 @@ func (m TimersModel) toggleInvoiceCmd(e *model.Entry) tea.Cmd {
 			return ErrMsg(err.Error())
 		}
 		return tea.BatchMsg{
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Invoice status updated") },
 		}
 	}
@@ -1139,175 +760,119 @@ func (m TimersModel) togglePaidCmd(e *model.Entry) tea.Cmd {
 			return ErrMsg(err.Error())
 		}
 		return tea.BatchMsg{
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Payment status updated") },
 		}
 	}
 }
 
-// timerFormValues is a timerForm's fields, parsed and validated —
-// everything resolveProject/db writes need, decoupled from the form/input
-// widgets themselves. Shared between TimersModel.submitForm and
-// ReportsModel.submitEditEntry (see validateTimerForm).
-type timerFormValues struct {
-	task, clientName, projectName, notes string
-	clientID, projectID                  int64
-	// Edit mode also lets the start/end time be corrected. New timers
-	// always start "now" via startCmd, so these only apply once
-	// f.entryID != 0. A blank field means "leave that time as it already
-	// is" — the fields come pre-filled when opening an edit, so blank only
-	// happens if the user clears one deliberately, and forcing a value in
-	// both would make it impossible to touch just one. newStart/newEnd nil
-	// means no override; haveEndOverride distinguishes "no override" from
-	// "override to nil" (clear End back to running) for End specifically.
-	newStart, newEnd *time.Time
-	haveEndOverride  bool
-}
+// saveAndStart is the New timer form's save button.
+const saveAndStart = "Save & start"
 
-// validateTimerForm parses and validates a timerForm's fields, returning a
-// non-empty errMsg (and a zero/partial timerFormValues) if invalid. Shared
-// by TimersModel.submitForm and ReportsModel.submitEditEntry — see
-// updateTimerFormFields' doc comment for why this is a free function rather
-// than a TimersModel method.
-func validateTimerForm(f timerForm) (v timerFormValues, errMsg string) {
-	v.task = strings.TrimSpace(f.inputs[fieldTask].Value())
-	if v.task == "" {
-		return v, "Task description is required"
-	}
-	v.clientName = strings.TrimSpace(f.inputs[fieldClient].Value())
-	v.projectName = strings.TrimSpace(f.inputs[fieldProject].Value())
-	v.notes = strings.TrimSpace(f.inputs[fieldNotes].Value())
-	v.clientID = f.clientID
-	v.projectID = f.projectID
-
-	if f.entryID != 0 {
-		if startStr := strings.TrimSpace(f.inputs[fieldStart].Value()); startStr != "" {
-			st, ok := parseLocalDateTime(startStr)
-			if !ok {
-				return v, "Start time must be in YYYY-MM-DD HH:MM format"
-			}
-			v.newStart = &st
-		}
-		if endStr := strings.TrimSpace(f.inputs[fieldEnd].Value()); endStr != "" {
-			et, ok := parseLocalDateTime(endStr)
-			if !ok {
-				return v, "End time must be in YYYY-MM-DD HH:MM format"
-			}
-			v.newEnd = &et
-			v.haveEndOverride = true
-		}
-		if v.newStart != nil && v.newEnd != nil && v.newEnd.Before(*v.newStart) {
-			return v, "End time must not be before the start time"
-		}
-	}
-	return v, ""
-}
-
-// submitEditEntryCmd returns a tea.Cmd that resolves/creates the
-// client+project then applies a validated form's values to the existing
-// entry with the given ID. Shared by TimersModel.submitForm's edit branch
-// and ReportsModel.submitEditEntry — editing an entry is otherwise
-// identical regardless of which view it's driven from. extra are additional
-// commands the caller wants batched in alongside the "Entry updated" status
-// (e.g. reloading whichever list/report the caller displays).
-func submitEditEntryCmd(database *db.DB, entryID int64, v timerFormValues, extra ...tea.Cmd) tea.Cmd {
-	return func() tea.Msg {
-		resolvedProjectID, err := database.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
-		if err != nil {
-			return ErrMsg(err.Error())
-		}
-
-		entries, err := database.ListEntries(0, "", "", true)
-		if err != nil {
-			return ErrMsg(err.Error())
-		}
-		var target *model.Entry
-		for _, e := range entries {
-			if e.ID == entryID {
-				target = e
-				break
-			}
-		}
-		if target == nil {
-			return ErrMsg("Entry not found")
-		}
-		target.Task = v.task
-		target.Notes = v.notes
-		if v.newStart != nil {
-			target.StartTime = *v.newStart
-		}
-		if v.haveEndOverride {
-			target.EndTime = v.newEnd
-		}
-		if target.EndTime != nil && target.EndTime.Before(target.StartTime) {
-			return ErrMsg("End time must not be before the start time")
-		}
-		if resolvedProjectID > 0 {
-			target.ProjectID = resolvedProjectID
-		}
-		if err := database.UpdateEntry(target); err != nil {
-			return ErrMsg(err.Error())
-		}
-
-		batch := make(tea.BatchMsg, 0, len(extra)+1)
-		for _, c := range extra {
-			batch = append(batch, c)
-		}
-		batch = append(batch, func() tea.Msg { return StatusMsg("Entry updated") })
-		return batch
-	}
-}
-
-// submitForm resolves/creates the client+project then starts or updates the entry.
-func (m TimersModel) submitForm() (TimersModel, tea.Cmd) {
-	f := m.form
-	v, errMsg := validateTimerForm(f)
-	if errMsg != "" {
-		m.err = errMsg
+// submitForm saves the form at now. A new timer is written here, not in a
+// command, so a start the running timer comes after can go back to the
+// form as an error on Start: AddEntry stops the running timer and starts
+// this one in one write, and with an End it records a finished entry and
+// leaves the running timer alone, as `notch start --start --end` does.
+func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
+	v, errs := validateTimerForm(m.form, now)
+	if len(errs) > 0 {
+		m.form.errs = errs
 		return m, nil
+	}
+	m.form.errs = nil
+
+	if m.form.entryID != 0 {
+		closeForm, cmd := m.form.submitEdit(m.db, v,
+			loadTimerEntriesCmd(m.db),
+			loadProjectsData(m.db),
+			loadClientsCmd(m.db),
+		)
+		if closeForm {
+			m.mode = timersModeList
+			m.err = ""
+		}
+		return m, cmd
+	}
+
+	// Checked before the client or project is created, as the CLI does;
+	// AddEntry checks again in its own write.
+	if v.end == nil {
+		running, err := m.db.GetRunningEntry()
+		if err != nil {
+			return m, ErrCmd(err.Error())
+		}
+		if running != nil && running.StartTime.After(v.start) {
+			m.form.errs = fieldErrors{fieldStart: errRunningLater}
+			return m, nil
+		}
+	}
+	projectID, err := m.db.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
+	if err == nil && projectID <= 0 {
+		projectID, err = m.db.EnsureUncategorizedProject()
+	}
+	if err != nil {
+		return m, ErrCmd(err.Error())
+	}
+	e, err := m.db.AddEntry(projectID, v.task, v.notes, v.start, v.end)
+	if errors.Is(err, db.ErrRunningStartedLater) {
+		m.form.errs = fieldErrors{fieldStart: errRunningLater}
+		return m, nil
+	}
+	if err != nil {
+		return m, ErrCmd(err.Error())
 	}
 
 	m.mode = timersModeList
 	m.err = ""
+	status := "Timer started"
+	if v.end != nil {
+		status = "Entry added"
+	}
+	return m, tea.Batch(
+		RunningChangedCmd(),
+		loadStartedCmd(m.db, e.ID),
+		loadProjectsData(m.db),
+		loadClientsCmd(m.db),
+		StatusCmd(status),
+	)
+}
 
-	if f.entryID == 0 {
-		// New timer
-		return m, func() tea.Msg {
-			resolvedProjectID, err := m.db.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
-			if err != nil {
-				return ErrMsg(err.Error())
-			}
-			if err := m.db.StopAllRunning(); err != nil {
-				return ErrMsg(err.Error())
-			}
-			if resolvedProjectID <= 0 {
-				// No project — start with a placeholder project
-				pid, err := m.db.EnsureUncategorizedProject()
-				if err != nil {
-					return ErrMsg(err.Error())
-				}
-				resolvedProjectID = pid
-			}
-			started, err := m.db.StartEntry(resolvedProjectID, v.task)
-			if err != nil {
-				return ErrMsg(err.Error())
-			}
-			return tea.BatchMsg{
-				func() tea.Msg { return RunningChangedMsg{} },
-				func() tea.Msg { return timerStartedMsg{entries: mustLoadEntries(m.db), id: started.ID} },
-				func() tea.Msg { return loadProjectsData(m.db)() },
-				func() tea.Msg { return loadClientsCmd(m.db)() },
-				func() tea.Msg { return StatusMsg("Timer started") },
-			}
+// loadStartedCmd reloads the entries after a start, to select entry id;
+// a failed load is an error, not an empty list.
+func loadStartedCmd(database *db.DB, id int64) tea.Cmd {
+	return func() tea.Msg {
+		entries, err := database.ListEntries(0, "", "", true)
+		if err != nil {
+			return ErrMsg(fmt.Sprintf("load entries: %v", err))
+		}
+		return timerStartedMsg{entries: entries, id: id}
+	}
+}
+
+// firstRun is whether to show the welcome screen: a load succeeded and
+// there are no entries at all. Not before the first load, nor after a
+// failed one.
+func (m TimersModel) firstRun() bool {
+	return m.loaded && len(m.entries) == 0 && m.mode != timersModeFilter
+}
+
+// errEntryGone is the status when an entry is deleted (by another process)
+// before or while its Edit entry or delete confirm is open.
+const errEntryGone = "That entry no longer exists"
+
+// errEntryChanged is Edit entry's form error when the entry's times or
+// running state changed elsewhere after the form opened.
+const errEntryChanged = "This entry changed elsewhere — reopen it to edit"
+
+// entryByID is the loaded entry id, or nil.
+func (m TimersModel) entryByID(id int64) *model.Entry {
+	for _, e := range m.entries {
+		if e.ID == id {
+			return e
 		}
 	}
-
-	// Edit existing entry
-	return m, submitEditEntryCmd(m.db, f.entryID, v,
-		func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
-		loadProjectsCmd(m.db, 0),
-		loadClientsCmd(m.db),
-	)
+	return nil
 }
 
 func mustLoadEntries(database *db.DB) []*model.Entry {
@@ -1315,47 +880,24 @@ func mustLoadEntries(database *db.DB) []*model.Entry {
 	return entries
 }
 
-// ── Update: handle openFormMsg ────────────────────────────────────────────────
+// ── Open the form ─────────────────────────────────────────────────────────────
 
-// We need to handle openFormMsg in the main Update switch.
-// Re-open Update to inject it cleanly by adding a case in the top-level switch.
-// This is handled below by extending Update via a patch in the Init section.
-
+// handleOpenForm opens New timer (entry 0) or Edit entry for msg.entryID.
+// When that entry is gone it leaves the tab as it was; Update says so.
 func (m TimersModel) handleOpenForm(msg openFormMsg) TimersModel {
 	f := newTimerForm(msg.clients, msg.projects)
-	f.entryID = msg.entryID
-
-	// Pre-populate for edit
+	mode := timersModeNew
 	if msg.entryID != 0 {
-		for _, e := range m.entries {
-			if e.ID == msg.entryID {
-				f.inputs[fieldTask].SetValue(e.Task)
-				f.inputs[fieldNotes].SetValue(e.Notes)
-				f.inputs[fieldStart].SetValue(e.StartTime.Local().Format("2006-01-02 15:04"))
-				if e.EndTime != nil {
-					f.inputs[fieldEnd].SetValue(e.EndTime.Local().Format("2006-01-02 15:04"))
-				}
-				if e.Project != nil {
-					f.projectID = e.Project.ID
-					f.inputs[fieldProject].SetValue(e.Project.Name)
-					if e.Project.Client != nil {
-						f.clientID = e.Project.Client.ID
-						f.inputs[fieldClient].SetValue(e.Project.Client.Name)
-					}
-				}
-				break
-			}
+		e := m.entryByID(msg.entryID)
+		if e == nil {
+			return m
 		}
-		f.rebuildClientMatches()
-		f.rebuildProjectMatches()
+		f.fill(e)
+		f.canDelete = true
+		mode = timersModeEdit
 	}
-
+	m.mode = mode
 	m.form = f
-	if msg.entryID == 0 {
-		m.mode = timersModeNew
-	} else {
-		m.mode = timersModeEdit
-	}
 	m.err = ""
 	return m
 }
@@ -1363,15 +905,50 @@ func (m TimersModel) handleOpenForm(msg openFormMsg) TimersModel {
 // ── View ──────────────────────────────────────────────────────────────────────
 
 func (m TimersModel) View() string {
+	return m.viewAt(time.Now())
+}
+
+// viewAt draws the tab at now: the list, or a modal over it dimmed.
+func (m TimersModel) viewAt(now time.Time) string {
+	under := m
+	under.mode = timersModeList
 	switch m.mode {
-	case timersModeNew, timersModeEdit:
-		return m.viewForm()
-	default:
-		// timersModeConfirmDelete renders inline within viewList (the selected
-		// row becomes a "Delete ...?" prompt) rather than replacing the whole
-		// screen — deleting one row shouldn't hide the table it belongs to.
-		return m.viewList()
+	case timersModeNew:
+		return modalOver(under.viewListAt(now), m.innerWidth(), m.innerHeight(), m.form.view(m.innerWidth(), m.innerHeight(), saveAndStart))
+	case timersModeEdit:
+		return modalOver(under.viewListAt(now), m.innerWidth(), m.innerHeight(), m.form.view(m.innerWidth(), m.innerHeight(), "Save"))
+	case timersModeConfirmDelete:
+		if box := m.deleteModal(now); box != nil {
+			return modalOver(under.viewListAt(now), m.innerWidth(), m.innerHeight(), box)
+		}
 	}
+	return m.viewListAt(now)
+}
+
+// deleteModal is the delete confirm for m.deleteID: the entry named with
+// its day, times and length. It's nil when the entry has gone.
+func (m TimersModel) deleteModal(now time.Time) []string {
+	for _, e := range m.entries {
+		if e.ID == m.deleteID {
+			return confirmModal{
+				title:         "Delete entry?",
+				name:          e.Task,
+				detail:        e.StartTime.Local().Format("Mon Jan 2") + " · " + entryTimes(e, "–") + " · " + model.FormatDuration(durationAt(e, now)),
+				warning:       "This can’t be undone.",
+				deleteFocused: m.deleteFocused,
+			}.render(m.innerWidth(), m.innerHeight())
+		}
+	}
+	return nil
+}
+
+// FieldErrors is how many fields of the open form need fixing, for the
+// app's status line.
+func (m TimersModel) FieldErrors() int {
+	if m.mode == timersModeNew || m.mode == timersModeEdit {
+		return len(m.form.errs)
+	}
+	return 0
 }
 
 // ── List view ─────────────────────────────────────────────────────────────────
@@ -1439,148 +1016,6 @@ func (m TimersModel) rangeLabelAt(now time.Time) string {
 
 func (m TimersModel) renderFilterBar() string {
 	return renderDateFilterBar(m.fromInput, m.toInput, m.filterIdx)
-}
-
-// ── Form view ─────────────────────────────────────────────────────────────────
-
-func (m TimersModel) viewForm() string {
-	saveLabel := "Save & Start"
-	if m.form.entryID != 0 {
-		saveLabel = "Save"
-	}
-	return viewTimerForm(m.form, m.err, saveLabel)
-}
-
-// viewTimerForm renders a timer/entry form — shared by TimersModel's own
-// New/Edit Timer form and ReportsModel's edit-entry view (see
-// updateTimerFormFields' doc comment for why the form logic lives as free
-// functions rather than TimersModel methods). saveLabel is parametrized
-// because "Save & Start" only makes sense for Timers' own new-timer flow;
-// editing a past entry from Reports doesn't start anything running.
-func viewTimerForm(f timerForm, errMsg string, saveLabel string) string {
-	title := "New Timer"
-	if f.entryID != 0 {
-		title = "Edit Entry"
-	}
-
-	var b strings.Builder
-	b.WriteString(StyleTitle.Render(title) + "\n\n")
-
-	b.WriteString(f.renderFormField("Task", fieldTask) + "\n\n")
-
-	b.WriteString(f.renderFormField("Client", fieldClient) + "\n")
-	if f.focusIdx == fieldClient && f.showClientDrop && len(f.clientMatches) > 0 {
-		b.WriteString(renderDropdown(f.clientMatches, f.clientSel) + "\n")
-	}
-	b.WriteString("\n")
-
-	b.WriteString(f.renderFormField("Project", fieldProject) + "\n")
-	if f.focusIdx == fieldProject && f.showProjectDrop && len(f.projectMatches) > 0 {
-		b.WriteString(renderDropdown(f.projectMatches, f.projectSel) + "\n")
-	}
-	b.WriteString("\n")
-
-	if f.entryID != 0 {
-		b.WriteString(f.renderFormField("Start", fieldStart) + "\n\n")
-		b.WriteString(f.renderFormField("End", fieldEnd) + "\n\n")
-	}
-
-	b.WriteString(f.renderFormField("Notes", fieldNotes) + "\n\n")
-
-	saveBtn := StyleButtonPrimary
-	if f.focusIdx == fieldSave {
-		saveBtn = StyleButtonActive
-	}
-	cancelBtn := StyleButton
-	if f.focusIdx == fieldCancel {
-		cancelBtn = StyleButtonActive
-	}
-	b.WriteString(saveBtn.Render(saveLabel))
-	b.WriteString(lipgloss.NewStyle().Background(cBg).Render("   "))
-	b.WriteString(cancelBtn.Render("Cancel"))
-
-	if errMsg != "" {
-		b.WriteString("\n\n" + StyleDanger.Render("✖  "+errMsg))
-	}
-
-	b.WriteString("\n\n")
-	if f.entryID != 0 {
-		b.WriteString(StyleHelp.Render("Times use YYYY-MM-DD HH:MM (24h). Leave End blank to keep the timer running.") + "\n")
-	}
-	b.WriteString(StyleHelp.Render("Client and project are created automatically if they don't exist."))
-
-	return b.String()
-}
-
-// renderFormField is a timerForm method (not a TimersModel one) so
-// ReportsModel's edit-entry form can render fields identically — see
-// updateTimerFormFields' doc comment for why these stay decoupled from
-// TimersModel specifically.
-func (f timerForm) renderFormField(label string, idx int) string {
-	focused := f.focusIdx == idx
-	ti := f.inputs[idx]
-	refreshInputStyle(&ti)
-
-	var labelStr string
-	if focused {
-		labelStr = StyleFormLabelFocused.Render(label)
-	} else {
-		labelStr = StyleFormLabel.Render(label)
-	}
-
-	view := trimTrailingUnstyledPad(ti.View())
-	var inputStr string
-	if focused {
-		inputStr = StyleFormInputFocused.Width(48).Render(view)
-	} else {
-		inputStr = StyleFormInput.Width(48).Render(view)
-	}
-
-	// The input box is 2 lines (text + its bottom-border underline), but
-	// labelStr is only 1 — padCellToTwoLines pads it to match with an
-	// explicit cBg-styled blank line rather than letting JoinHorizontal
-	// auto-pad the gap, which produces a genuinely unstyled row (see its
-	// doc comment; same bug this fixed on the date-range filter bar).
-	return lipgloss.JoinHorizontal(lipgloss.Top, padCellToTwoLines(labelStr), inputStr)
-}
-
-func renderDropdown(items []dropdownItem, sel int) string {
-	start := sel - 4
-	if start < 0 {
-		start = 0
-	}
-	end := start + 7
-	if end > len(items) {
-		end = len(items)
-	}
-
-	var lines []string
-	for i := start; i < end; i++ {
-		item := items[i]
-		prefix := cursorOff
-		var s lipgloss.Style
-		if i == sel {
-			prefix = cursorOn
-			s = StyleTableRowSel.Width(50)
-		} else if item.id == 0 {
-			s = StylePrimary.Width(50)
-		} else {
-			s = StyleMuted.Width(50)
-		}
-		lines = append(lines, s.Render(prefix+item.label))
-	}
-
-	return lipgloss.NewStyle().
-		Background(cBg).
-		Border(lipgloss.NormalBorder(), false, false, false, true).
-		BorderForeground(cPrimary).
-		// BorderBackground is a separate property from Background — see
-		// renderConfirmModal's comment for the same rule — so without this
-		// the left border bar shows the terminal's default color instead
-		// of cBg.
-		BorderBackground(cBg).
-		PaddingLeft(StyleFormLabel.GetWidth()).
-		Render(strings.Join(lines, "\n"))
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

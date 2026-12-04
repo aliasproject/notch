@@ -408,6 +408,29 @@ func (d *DB) GetRunningEntry() (*model.Entry, error) {
 	return entries[0], nil
 }
 
+// GetEntry returns the entry id with its project and client, or nil when
+// there's no such entry.
+func (d *DB) GetEntry(id int64) (*model.Entry, error) {
+	rows, err := d.sql.Query(
+		`SELECT e.id, e.project_id, e.task, e.start_time, e.end_time,
+                e.invoiced, e.paid, e.notes, e.created_at,
+                p.id, p.client_id, p.name, p.created_at,
+                c.id, c.name, c.hourly_rate, c.created_at
+         FROM entries e
+         JOIN projects p ON p.id = e.project_id
+         JOIN clients  c ON c.id = p.client_id
+         WHERE e.id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries, err := scanEntries(rows)
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	return entries[0], nil
+}
+
 // ListEntries lists entries with optional filters. Pass zero values to skip a filter.
 // dateFrom/dateTo format: "2006-01-02"
 func (d *DB) ListEntries(projectID int64, dateFrom, dateTo string, includeRunning bool) ([]*model.Entry, error) {

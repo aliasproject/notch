@@ -1,6 +1,7 @@
 package views
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -24,9 +25,15 @@ type ClientsModel struct {
 
 	// form fields
 	inputs    []textinput.Model
-	focusIdx  int
+	focusIdx  int   // an input, clientFieldSave or clientFieldCancel
 	editingID int64 // 0 = new
-	formErr   string
+	errs      fieldErrors
+
+	// deleteFocused: Delete has the focus in the delete confirm (Keep it
+	// has it at first). deleteID is the client it's for, kept from when it
+	// opened, so a reload under it can't change what's deleted.
+	deleteFocused bool
+	deleteID      int64
 }
 
 type clientMode int
@@ -40,7 +47,21 @@ const (
 const (
 	clientFieldName = iota
 	clientFieldRate
-	clientFieldCount
+	clientFieldCount // the inputs
+)
+
+// The form's buttons, after its inputs in tab order.
+const (
+	clientFieldSave = clientFieldCount + iota
+	clientFieldCancel
+	clientFocusCount
+)
+
+// The client form's messages, shared with the tests.
+const (
+	errNameRequired = "Enter a name."
+	errRate         = "Enter a number, like 95 or 95.50."
+	errClientTaken  = "A client with that name already exists."
 )
 
 func NewClients(database *db.DB) ClientsModel {
@@ -65,9 +86,9 @@ func (m ClientsModel) IsBusy() bool {
 func (m ClientsModel) Help() []Hotkey {
 	switch m.mode {
 	case clientModeForm:
-		return []Hotkey{{"tab / shift+tab", "move"}, {"enter", "save"}, {"esc", "cancel"}}
+		return []Hotkey{{"tab", "next field"}, {"enter", "save"}, {"esc", "cancel"}}
 	case clientModeConfirmDelete:
-		return []Hotkey{{"y", "confirm"}, {"esc", "cancel"}}
+		return []Hotkey{{"y", "delete"}, {"esc", "keep"}}
 	default:
 		return []Hotkey{{"n", "new"}, {"e", "edit"}, {"d", "delete"}, {"↑ / ↓", "navigate"}}
 	}
@@ -87,6 +108,10 @@ func (m ClientsModel) Update(msg tea.Msg) (ClientsModel, tea.Cmd) {
 		m.clients = msg.clients
 		if m.cursor >= len(m.clients) && m.cursor > 0 {
 			m.cursor = len(m.clients) - 1
+		}
+		if m.mode == clientModeConfirmDelete && m.clientByID(m.deleteID) == nil {
+			m.mode = clientModeList
+			return m, ErrCmd(errClientGone)
 		}
 		return m, nil
 
@@ -122,6 +147,8 @@ func (m ClientsModel) updateList(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 	case key.Matches(msg, listKeys.Delete):
 		if len(m.clients) > 0 {
 			m.mode = clientModeConfirmDelete
+			m.deleteFocused = false
+			m.deleteID = m.clients[m.cursor].ID
 		}
 	}
 	return m, nil
@@ -131,53 +158,100 @@ func (m ClientsModel) updateForm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 	switch {
 	case key.Matches(msg, formKeys.Cancel):
 		m.mode = clientModeList
-		m.formErr = ""
+		m.errs = nil
 		return m, nil
 
-	case key.Matches(msg, formKeys.Submit):
-		return m.submitForm()
-
 	case key.Matches(msg, formKeys.NextField):
-		m.inputs[m.focusIdx].Blur()
-		m.focusIdx = (m.focusIdx + 1) % clientFieldCount
-		m.inputs[m.focusIdx].Focus()
-		return m, textinput.Blink
+		return m.focus((m.focusIdx + 1) % clientFocusCount), textinput.Blink
 
 	case key.Matches(msg, formKeys.PrevField):
-		m.inputs[m.focusIdx].Blur()
-		m.focusIdx = (m.focusIdx - 1 + clientFieldCount) % clientFieldCount
-		m.inputs[m.focusIdx].Focus()
-		return m, textinput.Blink
+		return m.focus((m.focusIdx - 1 + clientFocusCount) % clientFocusCount), textinput.Blink
+
+	case key.Matches(msg, formKeys.Submit), msg.String() == " " && m.focusIdx >= clientFieldCount:
+		if m.focusIdx == clientFieldCancel {
+			m.mode = clientModeList
+			m.errs = nil
+			return m, nil
+		}
+		return m.submitForm()
+	}
+	if m.focusIdx >= clientFieldCount {
+		return m, nil
 	}
 
-	// forward keystrokes to the focused input
+	// Typing goes to the focused input, and changing it clears its error.
 	var cmd tea.Cmd
+	before := m.inputs[m.focusIdx].Value()
 	m.inputs[m.focusIdx], cmd = m.inputs[m.focusIdx].Update(msg)
+	if m.inputs[m.focusIdx].Value() != before {
+		delete(m.errs, m.focusIdx)
+	}
 	return m, cmd
 }
 
-func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
-	switch msg.String() {
-	case "y", "Y":
-		if len(m.clients) == 0 {
-			m.mode = clientModeList
-			return m, nil
-		}
-		id := m.clients[m.cursor].ID
-		if err := m.db.DeleteClient(id); err != nil {
-			m.mode = clientModeList
-			return m, ErrCmd(fmt.Sprintf("delete client: %v", err))
-		}
-		m.mode = clientModeList
-		return m, tea.Batch(
-			loadClientsCmd(m.db),
-			loadProjectsData(m.db),
-			StatusCmd("Client deleted."),
-		)
-	default:
-		m.mode = clientModeList
+// focus moves the form's focus to idx: an input or a button.
+func (m ClientsModel) focus(idx int) ClientsModel {
+	for i := range m.inputs {
+		m.inputs[i].Blur()
 	}
-	return m, nil
+	m.focusIdx = idx
+	if idx < clientFieldCount {
+		m.inputs[idx].Focus()
+	}
+	return m
+}
+
+// updateConfirm handles the delete confirm: y deletes and esc keeps; tab
+// and the arrows move the focus between Delete and Keep it, and enter or
+// space presses the focused one.
+func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
+	del := false
+	switch {
+	case msg.String() == "y", msg.String() == "Y":
+		del = true
+	case msg.Type == tea.KeyTab, msg.Type == tea.KeyShiftTab, msg.Type == tea.KeyLeft, msg.Type == tea.KeyRight:
+		m.deleteFocused = !m.deleteFocused
+		return m, nil
+	case msg.Type == tea.KeyEnter, msg.String() == " ":
+		del = m.deleteFocused
+	case key.Matches(msg, formKeys.Cancel), msg.String() == "n", msg.String() == "N":
+		// esc and n keep it, in every tab's confirm.
+	default:
+		return m, nil
+	}
+	m.mode = clientModeList
+	if !del {
+		return m, nil
+	}
+	// Checked in the database, not the loaded list: it may be gone
+	// already, and deleting nothing would still say "deleted".
+	if _, err := m.db.GetClient(m.deleteID); errors.Is(err, db.ErrNotFound) {
+		return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errClientGone))
+	} else if err != nil {
+		return m, ErrCmd(fmt.Sprintf("delete client: %v", err))
+	}
+	if err := m.db.DeleteClient(m.deleteID); err != nil {
+		return m, ErrCmd(fmt.Sprintf("delete client: %v", err))
+	}
+	return m, tea.Batch(
+		loadClientsCmd(m.db),
+		loadProjectsData(m.db),
+		StatusCmd("Client deleted."),
+	)
+}
+
+// errClientGone is the status when the client a delete confirm is for was
+// deleted elsewhere while it was open.
+const errClientGone = "That client no longer exists"
+
+// clientByID is the loaded client id, or nil.
+func (m ClientsModel) clientByID(id int64) *model.Client {
+	for _, c := range m.clients {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
 }
 
 // -- Form helpers ------------------------------------------------------------
@@ -185,8 +259,8 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 func (m ClientsModel) openForm(c *model.Client) ClientsModel {
 	inputs := make([]textinput.Model, clientFieldCount)
 
-	name := makeTextInput("Client name", 120, 36)
-	rate := makeTextInput("0.00", 12, 36)
+	name := makeTextInput("Harbor & Pine", 120, theme.FieldWidth)
+	rate := makeTextInput("0, or a rate like 95", 12, theme.FieldWidth)
 
 	if c != nil {
 		name.SetValue(c.Name)
@@ -200,13 +274,12 @@ func (m ClientsModel) openForm(c *model.Client) ClientsModel {
 	inputs[clientFieldRate] = rate
 
 	m.inputs = inputs
-	m.focusIdx = 0
-	m.inputs[0].Focus()
 	m.mode = clientModeForm
-	m.formErr = ""
-	return m
+	m.errs = nil
+	return m.focus(clientFieldName)
 }
 
+// submitForm saves the client, or puts what needs fixing under its field.
 func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 	name := strings.TrimSpace(m.inputs[clientFieldName].Value())
 	rateStr := strings.TrimSpace(m.inputs[clientFieldRate].Value())
@@ -214,27 +287,40 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 		rateStr = "0"
 	}
 
+	m.errs = fieldErrors{}
 	if name == "" {
-		m.formErr = "Client name is required."
-		return m, nil
+		m.errs[clientFieldName] = errNameRequired
 	}
 	rate, err := model.ParseRate(rateStr)
 	if err != nil {
-		m.formErr = "Hourly rate must be a number from 0 to 1,000,000."
+		m.errs[clientFieldRate] = errRate
+	}
+	if len(m.errs) > 0 {
 		return m, nil
 	}
 
 	if m.editingID == 0 {
 		_, err = m.db.CreateClient(name, rate)
 	} else {
+		// Saved to the client the form opened for; deleted elsewhere
+		// meanwhile, the form closes rather than write to nothing.
+		if _, gerr := m.db.GetClient(m.editingID); errors.Is(gerr, db.ErrNotFound) {
+			m.mode = clientModeList
+			m.errs = nil
+			return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errClientGone))
+		}
 		err = m.db.UpdateClient(&model.Client{ID: m.editingID, Name: name, HourlyRate: rate})
 	}
-	if err != nil {
-		m.formErr = fmt.Sprintf("Save failed: %v", err)
+	if errors.Is(err, db.ErrClientNameTaken) {
+		m.errs[clientFieldName] = errClientTaken
 		return m, nil
+	}
+	if err != nil {
+		return m, ErrCmd(fmt.Sprintf("Save failed: %v", err))
 	}
 
 	m.mode = clientModeList
+	m.errs = nil
 	action := "created"
 	if m.editingID != 0 {
 		action = "updated"
@@ -246,17 +332,28 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 	)
 }
 
+// FieldErrors is how many fields of the open form need fixing, for the
+// app's status line.
+func (m ClientsModel) FieldErrors() int {
+	if m.mode == clientModeForm {
+		return len(m.errs)
+	}
+	return 0
+}
+
 // -- View --------------------------------------------------------------------
 
 func (m ClientsModel) View() string {
+	w, h := usableWidth(m.width), max(1, m.height-2)
 	switch m.mode {
 	case clientModeForm:
-		return m.viewForm()
+		return modalOver(m.viewList(), w, h, m.viewForm(w, h))
 	case clientModeConfirmDelete:
-		return m.viewConfirm()
-	default:
-		return m.viewList()
+		if box := m.viewConfirm(w, h); box != nil {
+			return modalOver(m.viewList(), w, h, box)
+		}
 	}
+	return m.viewList()
 }
 
 // listColWidths returns the NAME and HOURLY RATE column widths so the list
@@ -311,50 +408,47 @@ func (m ClientsModel) viewList() string {
 	return sb.String()
 }
 
-func (m ClientsModel) viewForm() string {
-	var sb strings.Builder
-
-	title := "New Client"
-	if m.editingID != 0 {
-		title = "Edit Client"
-	}
-	sb.WriteString(StyleTitle.Render(title) + "\n\n")
-
-	labels := []string{"Name", "Hourly Rate ($)"}
-	for i, inp := range m.inputs {
-		refreshInputStyle(&inp)
-		focused := i == m.focusIdx
-		var label lipgloss.Style
-		var inputStyle lipgloss.Style
-		if focused {
-			label = StyleFormLabelFocused
-			inputStyle = StyleFormInputFocused
-		} else {
-			label = StyleFormLabel
-			inputStyle = StyleFormInput
+// viewForm is the New client or Edit client modal.
+func (m ClientsModel) viewForm(w, h int) []string {
+	sw := stripWidth(modalInner(theme.ModalWidth, w))
+	field := func(label string, idx int) modalField {
+		return modalField{
+			label:   label,
+			focused: m.focusIdx == idx,
+			mark:    m.focusIdx == idx,
+			strip:   true,
+			value:   stripInput(m.inputs[idx], sw),
+			err:     m.errs[idx],
 		}
-		sb.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, padCellToTwoLines(label.Render(labels[i])), inputStyle.Render(inp.View())) + "\n\n")
 	}
-
-	if m.formErr != "" {
-		sb.WriteString(StyleDanger.Render("✖  "+m.formErr) + "\n\n")
+	title := "New client"
+	if m.editingID != 0 {
+		title = "Edit client"
 	}
-
-	sb.WriteString(StyleButtonPrimary.Render("Save"))
-	sb.WriteString("  " + StyleButton.Render("Cancel"))
-
-	return sb.String()
+	return formModal{
+		title:  title,
+		fields: []modalField{field("Name", clientFieldName), field("Rate ($/h)", clientFieldRate)},
+		left: []modalButton{
+			{label: "Save", kind: buttonPrimary, focused: m.focusIdx == clientFieldSave},
+			{label: "Cancel", kind: buttonSecondary, focused: m.focusIdx == clientFieldCancel},
+		},
+		hint: "tab next · esc close",
+	}.render(w, h)
 }
 
-func (m ClientsModel) viewConfirm() string {
-	if len(m.clients) == 0 {
-		return ""
+// viewConfirm is the delete confirm for the selected client.
+func (m ClientsModel) viewConfirm(w, h int) []string {
+	c := m.clientByID(m.deleteID)
+	if c == nil {
+		return nil
 	}
-	c := m.clients[m.cursor]
-	// Plain "\n" join, not lipgloss.JoinVertical — see renderConfirmDelete in common.go.
-	return StyleDanger.Bold(true).Render("Delete \""+c.Name+"\"?") + "\n\n" +
-		StyleMuted.Render("All projects and time entries for this client will also be deleted.") + "\n\n" +
-		StyleHelp.Render("y  confirm    esc  cancel")
+	return confirmModal{
+		title:         "Delete client?",
+		name:          c.Name,
+		detail:        formatRate(c.HourlyRate),
+		warning:       "Its projects and time entries go too. This can’t be undone.",
+		deleteFocused: m.deleteFocused,
+	}.render(w, h)
 }
 
 // padRight pads s with spaces to the given width (rune-aware).
