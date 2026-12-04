@@ -351,25 +351,6 @@ func TestPadRight(t *testing.T) {
 	}
 }
 
-func TestClientsListColWidths_SpansAvailableWidth(t *testing.T) {
-	m := ClientsModel{width: 100}
-	nameCol, rateCol := m.listColWidths()
-	if nameCol < 24 {
-		t.Errorf("nameCol = %d, want >= 24 (minimum floor)", nameCol)
-	}
-	if rateCol != 18 {
-		t.Errorf("rateCol = %d, want fixed 18", rateCol)
-	}
-}
-
-func TestClientsListColWidths_ClampsToMinimumWhenNarrow(t *testing.T) {
-	m := ClientsModel{width: 30}
-	nameCol, _ := m.listColWidths()
-	if nameCol != 24 {
-		t.Errorf("nameCol at width 30 = %d, want 24 (clamped floor)", nameCol)
-	}
-}
-
 // ── Constructor / small accessors ────────────────────────────────────────────
 
 func TestNewClients(t *testing.T) {
@@ -394,9 +375,9 @@ func TestClientsInit_LoadsClients(t *testing.T) {
 		t.Fatal("Init() returned a nil cmd")
 	}
 	msg := cmd()
-	loaded, ok := msg.(clientsLoadedMsg)
+	loaded, ok := msg.(clientsDataMsg)
 	if !ok {
-		t.Fatalf("Init cmd produced %T, want clientsLoadedMsg", msg)
+		t.Fatalf("Init cmd produced %T, want clientsDataMsg", msg)
 	}
 	if len(loaded.clients) != 1 || loaded.clients[0].Name != "Acme" {
 		t.Errorf("loaded.clients = %+v, want one client named Acme", loaded.clients)
@@ -428,7 +409,7 @@ func TestClientsHelp(t *testing.T) {
 	}{
 		{clientModeForm, "tab", "next field"},
 		{clientModeConfirmDelete, "y", "delete"},
-		{clientModeList, "n", "new"},
+		{clientModeList, "n", "new client"},
 	}
 	for _, c := range cases {
 		m := ClientsModel{mode: c.mode}
@@ -458,24 +439,24 @@ func TestClientsSetSize(t *testing.T) {
 
 func TestClientsUpdate_ClientsLoadedMsgClampsCursor(t *testing.T) {
 	m := ClientsModel{cursor: 5}
-	got, cmd := m.Update(clientsLoadedMsg{clients: []*model.Client{{ID: 1}, {ID: 2}}})
+	got, cmd := m.Update(clientsDataMsg{clients: []*model.Client{{ID: 1}, {ID: 2}}})
 	if got.cursor != 1 {
 		t.Errorf("cursor after loading with an out-of-range cursor = %d, want 1 (clamped)", got.cursor)
 	}
 	if cmd != nil {
-		t.Error("want nil cmd from clientsLoadedMsg handling")
+		t.Error("want nil cmd from clientsDataMsg handling")
 	}
 }
 
 func TestClientsUpdate_ClientsLoadedMsgLeavesInRangeCursorAlone(t *testing.T) {
 	m := ClientsModel{cursor: 0}
-	got, _ := m.Update(clientsLoadedMsg{clients: nil})
+	got, _ := m.Update(clientsDataMsg{clients: nil})
 	if got.cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (cursor > 0 guard should skip clamp)", got.cursor)
 	}
 
 	m2 := ClientsModel{cursor: 1}
-	got2, _ := m2.Update(clientsLoadedMsg{clients: []*model.Client{{ID: 1}, {ID: 2}, {ID: 3}}})
+	got2, _ := m2.Update(clientsDataMsg{clients: []*model.Client{{ID: 1}, {ID: 2}, {ID: 3}}})
 	if got2.cursor != 1 {
 		t.Errorf("cursor = %d, want 1 (already in range, untouched)", got2.cursor)
 	}
@@ -610,7 +591,7 @@ func TestClientsView_ListModeEmpty(t *testing.T) {
 	if !strings.Contains(out, "No clients yet.") {
 		t.Errorf("View() for empty list = %q, want to contain %q", out, "No clients yet.")
 	}
-	if !strings.Contains(out, "Press n to add one.") {
+	if !strings.Contains(out, "Press n to add one") {
 		t.Errorf("View() for empty list missing hint text: %q", out)
 	}
 }
@@ -619,14 +600,15 @@ func TestClientsView_ListModePopulated(t *testing.T) {
 	m := ClientsModel{
 		mode:   clientModeList,
 		width:  100,
+		height: 30,
 		cursor: 0,
 		clients: []*model.Client{
 			{ID: 1, Name: "Acme", HourlyRate: 75},
 			{ID: 2, Name: "Globex", HourlyRate: 120},
 		},
 	}
-	out := m.View()
-	for _, want := range []string{"Name", "Hourly Rate", "Acme", "Globex", "$75.00 / hr"} {
+	out := ansi.Strip(m.View())
+	for _, want := range []string{"CLIENT", "RATE", "HOURS", "EARNED", "UNBILLED", "Acme", "Globex", "$75/h", "No projects"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("View() for populated list missing %q; got %q", want, out)
 		}
@@ -724,7 +706,7 @@ func TestClientsConfirm_DeletesTheClientItOpenedFor(t *testing.T) {
 	m := ClientsModel{db: d, clients: []*model.Client{bravo, charlie}, width: 100, height: 30}
 	m, _ = m.updateList(runeKey('d')) // on Bravo
 	alpha, _ := d.CreateClient("Alpha", 0)
-	m, _ = m.Update(clientsLoadedMsg{clients: []*model.Client{alpha, bravo, charlie}})
+	m, _ = m.Update(clientsDataMsg{clients: []*model.Client{alpha, bravo, charlie}})
 	if !strings.Contains(ansi.Strip(m.View()), "“Bravo”") {
 		t.Errorf("the confirm should still name Bravo:\n%s", ansi.Strip(m.View()))
 	}
@@ -745,7 +727,7 @@ func TestClientsConfirm_DeletesTheClientItOpenedFor(t *testing.T) {
 
 	m = ClientsModel{db: d, clients: []*model.Client{charlie}, width: 100, height: 30}
 	m, _ = m.updateList(runeKey('d')) // on Charlie, then deleted elsewhere
-	got, cmd := m.Update(clientsLoadedMsg{clients: []*model.Client{alpha}})
+	got, cmd := m.Update(clientsDataMsg{clients: []*model.Client{alpha}})
 	if got.mode != clientModeList || cmd == nil || cmd() != ErrMsg(errClientGone) {
 		t.Errorf("mode %v; want the confirm closed with %q when its client is gone", got.mode, errClientGone)
 	}
@@ -760,7 +742,7 @@ func TestClientsEditForm_GoneClientClosesTheForm(t *testing.T) {
 	other, _ := d.CreateClient("Beta", 0)
 	m := ClientsModel{db: d, clients: []*model.Client{c, other}, width: 100, height: 30}
 	m, _ = m.updateList(listKeyMsg("e")) // on Acme
-	m, _ = m.Update(clientsLoadedMsg{clients: []*model.Client{other, c}})
+	m, _ = m.Update(clientsDataMsg{clients: []*model.Client{other, c}})
 	m.inputs[clientFieldName].SetValue("Acme Co")
 	got, _ := m.submitForm()
 	if got.mode != clientModeList {

@@ -201,6 +201,7 @@ type modalField struct {
 
 type formModal struct {
 	title  string
+	width  int // borders included; 0 is tui-modal-width
 	fields []modalField
 	left   []modalButton
 	right  []modalButton
@@ -222,14 +223,19 @@ func stripWidth(inner int) int {
 	return max(theme.StripMin, inner-fieldCol()-theme.ModalIndent)
 }
 
-// render draws the modal for a body w×h: as wide as tui-modal-width allows,
-// with spacing dropped until it fits in h rows where it can.
+// render draws the modal for a body w×h: as wide as its width (or
+// tui-modal-width) allows, with spacing dropped until it fits in h rows
+// where it can.
 //
 // Suggestions float over the rows under their field, down to the button
 // row, rather than pushing them down: the box keeps its size and place
 // while they open and close, and the buttons and border always show.
 func (fm formModal) render(w, h int) []string {
-	inner := modalInner(theme.ModalWidth, w)
+	want := theme.ModalWidth
+	if fm.width > 0 {
+		want = fm.width
+	}
+	inner := modalInner(want, w)
 	sw := stripWidth(inner)
 	indent := blankLine(theme.ModalIndent)
 	textCol := blankLine(fieldCol() + 1)

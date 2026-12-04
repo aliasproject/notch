@@ -13,9 +13,9 @@ var Default = Palette{
 	Accent: "#9DC6E9",
 	// Paid status, the running pill. Aether's green.
 	Success: "#99C2ED",
-	// Section titles and invoiced status in Reports, and the unbilled total in
-	// the Timers hero. (The Timers list draws invoiced in accent and day headers
-	// in primary.) Aether's yellow.
+	// Section titles and invoiced status in Reports, the unbilled total in the
+	// Timers hero, and unbilled amounts in Clients. (The Timers list draws
+	// invoiced in accent and day headers in primary.) Aether's yellow.
 	Warning: "#A4CBF7",
 	// Delete actions and confirm borders, field errors. Aether's red; the only
 	// warm hue.
@@ -75,11 +75,12 @@ const Gutter = 2
 const Margin = 2
 
 // WideMin (tui-wide). TUI: the narrowest terminal that gets the wide layout:
-// the Timers hero with block digits, the CLIENT › PROJECT column and the
-// entry detail pane. The wide layout also needs 23 rows, so the pane fits its
-// borders, the task and its five keys below the hero and range chips
-// (computed in timers_view.go's wide()); narrower or shorter terminals get
-// the compact layout.
+// the Clients list with its projects pane beside it (narrower terminals open
+// the pane in its place with →), and the Timers hero with block digits, the
+// CLIENT › PROJECT column and the entry detail pane. The wide layout also
+// needs 23 rows, so the pane fits its borders, the task and its five keys
+// below the hero and range chips (computed in timers_view.go's wide());
+// narrower or shorter terminals get the compact layout.
 const WideMin = 120
 
 // DetailWidth (tui-detail-width). TUI: the entry detail pane's width, borders
@@ -140,10 +141,14 @@ const HeroRows = 6
 // today's total.
 const HeroRowsCompact = 4
 
-// ModalWidth (tui-modal-width). TUI: a form modal's width, borders included
-// (New timer, Edit entry, the client and project forms). A narrower body gets
-// a modal as wide as the body.
+// ModalWidth (tui-modal-width). TUI: a form modal's width, borders included:
+// New timer, Edit entry, New project and Edit project. The client forms use
+// tui-modal-width-narrow. A narrower body gets a modal as wide as the body.
 const ModalWidth = 70
+
+// ModalWidthNarrow (tui-modal-width-narrow). TUI: the New client and Edit
+// client modals' width, borders included: they hold only Name and Rate ($/h).
+const ModalWidthNarrow = 60
 
 // ModalIndent (tui-modal-indent). TUI: blank columns inside a modal's border
 // before its labels and buttons, and after its fields.
@@ -193,3 +198,38 @@ const StripMin = 8
 // FieldWidth (tui-field-width). TUI: a form field's width when the form
 // opens; the modal sets it to its strip's width each time it draws.
 const FieldWidth = 44
+
+// ClientNameMin (tui-client-name-min). TUI: the narrowest the Clients list's
+// CLIENT column gets in the master-detail layout; the projects pane gives up
+// width before it goes below this.
+const ClientNameMin = 16
+
+// ClientColRate (tui-client-col-rate). TUI: the Clients list's RATE column,
+// right-aligned, in cells, the gap before it included.
+const ClientColRate = 10
+
+// ClientColHours (tui-client-col-hours). TUI: the HOURS column in the Clients
+// list and its projects pane, right-aligned, in cells, the gap before it
+// included.
+const ClientColHours = 11
+
+// ClientColEarned (tui-client-col-earned). TUI: the Clients list's EARNED
+// column, right-aligned, in cells, the gap before it included.
+const ClientColEarned = 12
+
+// ClientColUnbilled (tui-client-col-unbilled). TUI: the Clients list's
+// UNBILLED column, right-aligned, in cells, the gap before it included.
+const ClientColUnbilled = 11
+
+// ClientPaneEarned (tui-client-pane-earned). TUI: the EARNED column in the
+// Clients tab's projects pane, right-aligned, in cells, the gap before it
+// included.
+const ClientPaneEarned = 13
+
+// ClientPaneLabel (tui-client-pane-label). TUI: the label column of the
+// projects pane's client facts (Hourly rate, Since, All time, Unbilled).
+const ClientPaneLabel = 15
+
+// ClientPaneGap (tui-client-pane-gap). TUI: blank columns between the Clients
+// list and its projects pane in the wide layout.
+const ClientPaneGap = 4

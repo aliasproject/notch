@@ -42,33 +42,16 @@ const (
 	errProjectTaken   = "That client already has a project with that name."
 )
 
-// listColWidths returns the PROJECT and CLIENT column widths so the list
-// spans the full available content width.
-func (m ProjectsModel) listColWidths() (nameCol, clientCol int) {
-	avail := usableWidth(m.width) - theme.Gutter
-	clientCol = avail / 3
-	if clientCol < 18 {
-		clientCol = 18
-	}
-	if clientCol > 36 {
-		clientCol = 36
-	}
-	nameCol = avail - clientCol
-	if nameCol < 18 {
-		nameCol = 18
-	}
-	return nameCol, clientCol
-}
-
-type ProjectsModel struct {
-	db     *db.DB
-	width  int
-	height int
-	mode   projectsMode
+// projectsPane is the project form (New project, Edit project) and the
+// project delete confirm. They open from the projects pane of the Clients
+// tab (ALI-2617), which keeps the list and the cursor; this keeps the
+// form's state and the loaded clients and projects it checks against.
+type projectsPane struct {
+	db   *db.DB
+	mode projectsMode
 
 	clients  []*model.Client
 	projects []*model.Project
-	cursor   int
 
 	// form fields
 	inputs       []textinput.Model
@@ -79,9 +62,8 @@ type ProjectsModel struct {
 	clientSel      int
 	showClientDrop bool
 
-	// errs holds the form's field errors; err, a message for the list.
+	// errs holds the form's field errors.
 	errs fieldErrors
-	err  string
 
 	// deleteFocused: Delete has the focus in the delete confirm (Keep it
 	// has it at first). deleteID is the project it's for, kept from when
@@ -94,22 +76,14 @@ type ProjectsModel struct {
 	editingID int64
 }
 
-func NewProjects(database *db.DB) ProjectsModel {
-	return ProjectsModel{
-		db:   database,
-		mode: projectsModeList,
-	}
-}
-
-// IsBusy returns true when the view is in a form or confirmation mode,
-// meaning global key shortcuts should not fire.
-func (m ProjectsModel) IsBusy() bool {
+// IsBusy is true while the form or the confirm is open: they take every
+// key, q included.
+func (m projectsPane) IsBusy() bool {
 	return m.mode != projectsModeList
 }
 
-// Help returns the contextual hotkey string for the view's current mode, for
-// display in the app-level hotkey bar (see app.go renderBottomBar).
-func (m ProjectsModel) Help() []Hotkey {
+// Help is the form's or the confirm's keys.
+func (m projectsPane) Help() []Hotkey {
 	switch m.mode {
 	case projectsModeNewProject, projectsModeEditProject:
 		keys := []Hotkey{{"tab", "next field"}}
@@ -119,120 +93,67 @@ func (m ProjectsModel) Help() []Hotkey {
 		return append(keys, Hotkey{"enter", "save"}, Hotkey{"esc", "cancel"})
 	case projectsModeConfirmDelete:
 		return []Hotkey{{"y", "delete"}, {"esc", "keep"}}
-	default:
-		return []Hotkey{{"n", "new"}, {"e", "edit"}, {"d", "delete"}}
 	}
+	return nil
 }
 
-func (m ProjectsModel) Init() tea.Cmd {
-	return loadProjectsData(m.db)
-}
-
-func (m *ProjectsModel) SetSize(w, h int) {
-	m.width = w
-	m.height = h
-}
-
-// -- messages -----------------------------------------------------------------
-
-type projectsDataMsg struct {
-	clients  []*model.Client
-	projects []*model.Project
-}
-
-func loadProjectsData(database *db.DB) tea.Cmd {
-	return func() tea.Msg {
-		clients, err := database.ListClients()
-		if err != nil {
-			return ErrMsg(err.Error())
-		}
-		projects, err := database.ListProjects(0)
-		if err != nil {
-			return ErrMsg(err.Error())
-		}
-		return projectsDataMsg{clients: clients, projects: projects}
+// openNew opens New project for client c, its Client field filled in and
+// the focus on Name.
+func (m projectsPane) openNew(c *model.Client) projectsPane {
+	name := ""
+	m.clientID = 0
+	if c != nil {
+		name, m.clientID = c.Name, c.ID
 	}
+	m.mode = projectsModeNewProject
+	m.editingID = 0
+	m.inputs = makeProjectInputs(nil, name)
+	m.errs = nil
+	m.clientSel = 0
+	m.rebuildClientMatches()
+	return m.focus(projFieldName)
+}
+
+// openEdit opens Edit project for p, focus on Name. Its Client field moves
+// the project to another client.
+func (m projectsPane) openEdit(p *model.Project) projectsPane {
+	clientName := ""
+	m.clientID = 0
+	if p.Client != nil {
+		clientName = p.Client.Name
+		m.clientID = p.Client.ID
+	}
+	m.mode = projectsModeEditProject
+	m.editingID = p.ID
+	m.inputs = makeProjectInputs(p, clientName)
+	m.errs = nil
+	m.clientSel = 0
+	m.rebuildClientMatches()
+	return m.focus(projFieldName)
+}
+
+// openDelete opens the delete confirm for p.
+func (m projectsPane) openDelete(p *model.Project) projectsPane {
+	m.mode = projectsModeConfirmDelete
+	m.deleteFocused = false
+	m.deleteID = p.ID
+	return m
 }
 
 // -- Update -------------------------------------------------------------------
 
-func (m ProjectsModel) Update(msg tea.Msg) (ProjectsModel, tea.Cmd) {
-	switch msg := msg.(type) {
-
-	case projectsDataMsg:
-		m.clients = msg.clients
-		m.projects = msg.projects
-		if m.cursor >= len(m.projects) && m.cursor > 0 {
-			m.cursor = len(m.projects) - 1
-		}
-		m.err = ""
-		if m.mode == projectsModeConfirmDelete && m.projectByID(m.deleteID) == nil {
-			m.mode = projectsModeList
-			return m, ErrCmd(errProjectGone)
-		}
-		return m, nil
-
-	case tea.KeyMsg:
-		if m.mode != projectsModeList {
-			return m.updateForm(msg)
-		}
-		return m.updateList(msg)
+// setData takes a reload of the clients and projects. A confirm whose
+// project has gone closes and says so.
+func (m projectsPane) setData(clients []*model.Client, projects []*model.Project) (projectsPane, tea.Cmd) {
+	m.clients, m.projects = clients, projects
+	if m.mode == projectsModeConfirmDelete && m.projectByID(m.deleteID) == nil {
+		m.mode = projectsModeList
+		return m, ErrCmd(errProjectGone)
 	}
 	return m, nil
 }
 
-func (m ProjectsModel) updateList(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
-	switch {
-	case key.Matches(msg, projectsKeys.Up):
-		if m.cursor > 0 {
-			m.cursor--
-		}
-
-	case key.Matches(msg, projectsKeys.Down):
-		if m.cursor < len(m.projects)-1 {
-			m.cursor++
-		}
-
-	case key.Matches(msg, projectsKeys.New):
-		if len(m.clients) == 0 {
-			m.err = "Create a client first (press 3)"
-			return m, nil
-		}
-		m.mode = projectsModeNewProject
-		m.inputs = makeProjectInputs(nil, "")
-		m.clientID = 0
-		m.errs = nil
-		m = m.focus(projFieldClient)
-		m.rebuildClientMatches()
-		m.err = ""
-
-	case key.Matches(msg, projectsKeys.Edit):
-		if p := m.selectedProject(); p != nil {
-			clientName := ""
-			if p.Client != nil {
-				clientName = p.Client.Name
-				m.clientID = p.Client.ID
-			}
-			m.mode = projectsModeEditProject
-			m.editingID = p.ID
-			m.inputs = makeProjectInputs(p, clientName)
-			m.errs = nil
-			m = m.focus(projFieldClient)
-			m.rebuildClientMatches()
-			m.err = ""
-		}
-
-	case key.Matches(msg, projectsKeys.Delete):
-		if p := m.selectedProject(); p != nil {
-			m.mode = projectsModeConfirmDelete
-			m.deleteFocused = false
-			m.deleteID = p.ID
-		}
-	}
-	return m, nil
-}
-
-func (m ProjectsModel) updateForm(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
+func (m projectsPane) updateForm(msg tea.KeyMsg) (projectsPane, tea.Cmd) {
 	if m.mode == projectsModeConfirmDelete {
 		return m.updateConfirm(msg)
 	}
@@ -297,7 +218,7 @@ func (m ProjectsModel) updateForm(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
 
 // leave finishes the focused field before the focus moves or the form is
 // saved: open suggestions in Client pick the highlighted client.
-func (m ProjectsModel) leave() ProjectsModel {
+func (m projectsPane) leave() projectsPane {
 	if m.focusedInput == projFieldClient && m.showClientDrop {
 		m.applyClientSelection()
 	}
@@ -306,7 +227,7 @@ func (m ProjectsModel) leave() ProjectsModel {
 }
 
 // focus moves the form's focus to idx: an input or a button.
-func (m ProjectsModel) focus(idx int) ProjectsModel {
+func (m projectsPane) focus(idx int) projectsPane {
 	for i := range m.inputs {
 		m.inputs[i].Blur()
 	}
@@ -321,7 +242,7 @@ func (m ProjectsModel) focus(idx int) ProjectsModel {
 // updateConfirm handles the delete confirm: y deletes and esc keeps; tab
 // and the arrows move the focus between Delete and Keep it, and enter or
 // space presses the focused one.
-func (m ProjectsModel) updateConfirm(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
+func (m projectsPane) updateConfirm(msg tea.KeyMsg) (projectsPane, tea.Cmd) {
 	switch {
 	case msg.String() == "y", msg.String() == "Y":
 		return m.doDelete()
@@ -339,7 +260,7 @@ func (m ProjectsModel) updateConfirm(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
 }
 
 // saveForm saves the project, or puts what needs fixing under its field.
-func (m ProjectsModel) saveForm() (ProjectsModel, tea.Cmd) {
+func (m projectsPane) saveForm() (projectsPane, tea.Cmd) {
 	m.errs = fieldErrors{}
 	name := strings.TrimSpace(m.inputs[projFieldName].Value())
 	if name == "" {
@@ -353,7 +274,7 @@ func (m ProjectsModel) saveForm() (ProjectsModel, tea.Cmd) {
 	}
 
 	var err error
-	status := "Project created"
+	status := "Project created."
 	switch m.mode {
 	case projectsModeNewProject:
 		_, err = m.db.CreateProject(m.clientID, name)
@@ -365,7 +286,7 @@ func (m ProjectsModel) saveForm() (ProjectsModel, tea.Cmd) {
 		if errors.Is(gerr, db.ErrNotFound) {
 			m.mode = projectsModeList
 			m.errs = nil
-			return m, tea.Batch(loadProjectsData(m.db), ErrCmd(errProjectGone))
+			return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errProjectGone))
 		}
 		if gerr != nil {
 			return m, ErrCmd(gerr.Error())
@@ -374,7 +295,7 @@ func (m ProjectsModel) saveForm() (ProjectsModel, tea.Cmd) {
 		edited.ClientID = m.clientID
 		edited.Name = name
 		err = m.db.UpdateProject(&edited)
-		status = "Project updated"
+		status = "Project updated."
 	default:
 		return m, nil
 	}
@@ -387,34 +308,31 @@ func (m ProjectsModel) saveForm() (ProjectsModel, tea.Cmd) {
 	}
 	m.mode = projectsModeList
 	m.errs = nil
-	return m, tea.Batch(loadProjectsData(m.db), StatusCmd(status))
+	return m, tea.Batch(loadClientsCmd(m.db), StatusCmd(status))
 }
 
 // FieldErrors is how many fields of the open form need fixing, for the
 // app's status line.
-func (m ProjectsModel) FieldErrors() int {
+func (m projectsPane) FieldErrors() int {
 	if m.mode == projectsModeNewProject || m.mode == projectsModeEditProject {
 		return len(m.errs)
 	}
 	return 0
 }
 
-func (m ProjectsModel) doDelete() (ProjectsModel, tea.Cmd) {
+func (m projectsPane) doDelete() (projectsPane, tea.Cmd) {
 	m.mode = projectsModeList
 	// Checked in the database, not the loaded list: it may be gone
 	// already, and deleting nothing would still say "deleted".
 	if _, err := m.db.GetProject(m.deleteID); errors.Is(err, db.ErrNotFound) {
-		return m, tea.Batch(loadProjectsData(m.db), ErrCmd(errProjectGone))
+		return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errProjectGone))
 	} else if err != nil {
 		return m, ErrCmd(err.Error())
 	}
 	if err := m.db.DeleteProject(m.deleteID); err != nil {
 		return m, ErrCmd(err.Error())
 	}
-	if m.cursor > 0 {
-		m.cursor--
-	}
-	return m, tea.Batch(loadProjectsData(m.db), StatusCmd("Project deleted"))
+	return m, tea.Batch(loadClientsCmd(m.db), StatusCmd("Project deleted."))
 }
 
 // errProjectGone is the status when the project a delete confirm is for
@@ -422,7 +340,7 @@ func (m ProjectsModel) doDelete() (ProjectsModel, tea.Cmd) {
 const errProjectGone = "That project no longer exists"
 
 // projectByID is the loaded project id, or nil.
-func (m ProjectsModel) projectByID(id int64) *model.Project {
+func (m projectsPane) projectByID(id int64) *model.Project {
 	for _, p := range m.projects {
 		if p.ID == id {
 			return p
@@ -433,13 +351,20 @@ func (m ProjectsModel) projectByID(id int64) *model.Project {
 
 // resolveClientID resolves the client from the dropdown selection or the typed text.
 // It must match an existing client exactly.
-func (m *ProjectsModel) resolveClientID() error {
+func (m *projectsPane) resolveClientID() error {
 	if m.clientID != 0 {
 		return nil
 	}
 	text := strings.TrimSpace(m.inputs[projFieldClient].Value())
 	if text == "" {
 		return errors.New(errPickClient)
+	}
+	// The exact name first, so "acme" is acme, not Acme listed before it.
+	for _, c := range m.clients {
+		if c.Name == text {
+			m.clientID = c.ID
+			return nil
+		}
 	}
 	for _, c := range m.clients {
 		if strings.EqualFold(c.Name, text) {
@@ -451,7 +376,7 @@ func (m *ProjectsModel) resolveClientID() error {
 }
 
 // rebuildClientMatches filters clients by the current client input text.
-func (m *ProjectsModel) rebuildClientMatches() {
+func (m *projectsPane) rebuildClientMatches() {
 	typed := strings.TrimSpace(m.inputs[projFieldClient].Value())
 	query := strings.ToLower(typed)
 	// An exact name goes first, so it's what tab and enter take: "Acme"
@@ -473,7 +398,7 @@ func (m *ProjectsModel) rebuildClientMatches() {
 }
 
 // applyClientSelection commits the highlighted dropdown item to the client field.
-func (m *ProjectsModel) applyClientSelection() {
+func (m *projectsPane) applyClientSelection() {
 	if len(m.clientMatches) == 0 {
 		return
 	}
@@ -490,73 +415,8 @@ func (m *ProjectsModel) applyClientSelection() {
 
 // -- View ---------------------------------------------------------------------
 
-func (m ProjectsModel) View() string {
-	if m.mode == projectsModeList {
-		return m.viewList()
-	}
-	w, h := usableWidth(m.width), max(1, m.height-2)
-	if m.mode == projectsModeConfirmDelete {
-		if box := m.viewConfirm(w, h); box != nil {
-			return modalOver(m.viewList(), w, h, box)
-		}
-		return m.viewList()
-	}
-	return modalOver(m.viewList(), w, h, m.viewForm(w, h))
-}
-
-func (m ProjectsModel) viewList() string {
-
-	var b strings.Builder
-
-	b.WriteString(StyleTitle.Render("Projects") + "\n\n")
-
-	if len(m.projects) == 0 {
-		if len(m.clients) == 0 {
-			b.WriteString(StyleMuted.Render("No clients yet.  Create one on the Clients tab (press 3)."))
-		} else {
-			b.WriteString(StyleMuted.Render("No projects yet.  Press n to add one."))
-		}
-	} else {
-		nameCol, clientCol := m.listColWidths()
-		b.WriteString(RowPrefix(false) +
-			StyleTableHeader.Width(nameCol).Render("Project") +
-			StyleTableHeader.Width(clientCol).Render("Client") + "\n")
-		b.WriteString(StyleTableDiv.Render(strings.Repeat("─", usableWidth(m.width))) + "\n")
-
-		for i, p := range m.projects {
-			sel := i == m.cursor
-			name := truncate(p.Name, nameCol-3)
-			client := ""
-			if p.Client != nil {
-				client = truncate(p.Client.Name, clientCol-3)
-			}
-
-			row := RowPrefix(sel)
-			if sel {
-				row += StyleTableRowSel.Width(nameCol).Render(name)
-				// The client column keeps its own dim foreground even when
-				// selected (it's always secondary to the project name), but
-				// its background still needs to follow the row's cBgAlt
-				// tint — otherwise it'd leave a plain-cBg gap at the row's
-				// right edge.
-				row += StyleTableRowDim.Background(cBgAlt).Width(clientCol).Render(client)
-			} else {
-				row += StyleTableRow.Width(nameCol).Render(name)
-				row += StyleTableRowDim.Width(clientCol).Render(client)
-			}
-			b.WriteString(row + "\n")
-		}
-	}
-
-	if m.err != "" {
-		b.WriteString("\n\n" + StyleDanger.Render("✖  "+m.err))
-	}
-
-	return b.String()
-}
-
 // viewForm is the New project or Edit project modal.
-func (m ProjectsModel) viewForm(w, h int) []string {
+func (m projectsPane) viewForm(w, h int) []string {
 	sw := stripWidth(modalInner(theme.ModalWidth, w))
 	field := func(label string, idx int) modalField {
 		return modalField{
@@ -589,7 +449,7 @@ func (m ProjectsModel) viewForm(w, h int) []string {
 }
 
 // viewConfirm is the delete confirm for the selected project.
-func (m ProjectsModel) viewConfirm(w, h int) []string {
+func (m projectsPane) viewConfirm(w, h int) []string {
 	p := m.projectByID(m.deleteID)
 	if p == nil {
 		return nil
@@ -609,13 +469,6 @@ func (m ProjectsModel) viewConfirm(w, h int) []string {
 
 // -- helpers ------------------------------------------------------------------
 
-func (m ProjectsModel) selectedProject() *model.Project {
-	if len(m.projects) == 0 || m.cursor >= len(m.projects) {
-		return nil
-	}
-	return m.projects[m.cursor]
-}
-
 func makeProjectInputs(p *model.Project, clientName string) []textinput.Model {
 	client := makeTextInput("type to find a client", 64, theme.FieldWidth)
 	if clientName != "" {
@@ -633,11 +486,6 @@ func makeProjectInputs(p *model.Project, clientName string) []textinput.Model {
 // -- key map ------------------------------------------------------------------
 
 type projectsKeyMap struct {
-	Up        key.Binding
-	Down      key.Binding
-	New       key.Binding
-	Edit      key.Binding
-	Delete    key.Binding
 	Confirm   key.Binding
 	Cancel    key.Binding
 	NextField key.Binding
@@ -645,11 +493,6 @@ type projectsKeyMap struct {
 }
 
 var projectsKeys = projectsKeyMap{
-	Up:        key.NewBinding(key.WithKeys("up", "k")),
-	Down:      key.NewBinding(key.WithKeys("down", "j")),
-	New:       key.NewBinding(key.WithKeys("n")),
-	Edit:      key.NewBinding(key.WithKeys("e")),
-	Delete:    key.NewBinding(key.WithKeys("d")),
 	Confirm:   key.NewBinding(key.WithKeys("enter")),
 	Cancel:    key.NewBinding(key.WithKeys("esc")),
 	NextField: key.NewBinding(key.WithKeys("tab")),

@@ -785,7 +785,6 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 	if m.form.entryID != 0 {
 		closeForm, cmd := m.form.submitEdit(m.db, v,
 			loadTimerEntriesCmd(m.db),
-			loadProjectsData(m.db),
 			loadClientsCmd(m.db),
 		)
 		if closeForm {
@@ -832,7 +831,6 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 	return m, tea.Batch(
 		RunningChangedCmd(),
 		loadStartedCmd(m.db, e.ID),
-		loadProjectsData(m.db),
 		loadClientsCmd(m.db),
 		StatusCmd(status),
 	)

@@ -17,13 +17,12 @@ import (
 
 // Tab indices
 const (
-	TabTimers   = 0
-	TabProjects = 1
-	TabClients  = 2
-	TabReports  = 3
+	TabTimers  = 0
+	TabClients = 1
+	TabReports = 2
 )
 
-var tabNames = []string{"Timers", "Projects", "Clients", "Reports"}
+var tabNames = []string{"Timers", "Clients", "Reports"}
 
 // palette mirrors views/common.go's theme.Colors — kept as its own copy since
 // app.go's bars are self-contained (see renderTopBar and renderBottomBar,
@@ -139,10 +138,9 @@ type AppModel struct {
 	showKeys   bool
 	keysOffset int
 
-	timers   views.TimersModel
-	projects views.ProjectsModel
-	clients  views.ClientsModel
-	reports  views.ReportsModel
+	timers  views.TimersModel
+	clients views.ClientsModel
+	reports views.ReportsModel
 }
 
 // tickFallbackTicks is how many once-a-second TickMsgs pass between the
@@ -155,7 +153,6 @@ type appKeyMap struct {
 	Tab1 key.Binding
 	Tab2 key.Binding
 	Tab3 key.Binding
-	Tab4 key.Binding
 	Quit key.Binding
 }
 
@@ -163,7 +160,6 @@ var appKeys = appKeyMap{
 	Tab1: key.NewBinding(key.WithKeys("1")),
 	Tab2: key.NewBinding(key.WithKeys("2")),
 	Tab3: key.NewBinding(key.WithKeys("3")),
-	Tab4: key.NewBinding(key.WithKeys("4")),
 	Quit: key.NewBinding(key.WithKeys("q", "ctrl+c")),
 }
 
@@ -179,7 +175,6 @@ func New(database *db.DB) (AppModel, error) {
 		running:   running,
 		dbWatch:   db.Watch(database),
 		timers:    views.NewTimers(database),
-		projects:  views.NewProjects(database),
 		clients:   views.NewClients(database),
 		reports:   views.NewReports(database),
 	}, nil
@@ -191,7 +186,6 @@ func (m AppModel) Init() tea.Cmd {
 		watchThemeCmd(),
 		m.watchDbCmd(),
 		m.timers.Init(),
-		m.projects.Init(),
 		m.clients.Init(),
 		m.reports.Init(),
 	)
@@ -207,7 +201,6 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		cw, ch := m.contentDims()
 		m.timers.SetSize(cw, ch)
-		m.projects.SetSize(cw, ch)
 		m.clients.SetSize(cw, ch)
 		m.reports.SetSize(cw, ch)
 		return m, nil
@@ -247,9 +240,13 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// cursor/offset into bounds -- it doesn't reset them -- so this
 		// doesn't disrupt scrolling/selection while browsing. Broadcast
 		// to every tab regardless of which is active (same as TickMsg's
-		// own unconditional theme-reload check): the other three tabs
+		// own unconditional theme-reload check): the other two tabs
 		// simply have no case for timerEntriesMsg and ignore it.
 		cmds = append(cmds, m.timers.Init())
+		// The Clients tab's totals come from the entries too.
+		if m.activeTab == TabClients {
+			cmds = append(cmds, m.clients.Init())
+		}
 
 	case themeWatchMsg:
 		cmds = append(cmds, watchThemeCmd())
@@ -275,14 +272,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.timers = m.timers.CloseDetail()
 				return m, m.timers.Init()
 			case key.Matches(msg, appKeys.Tab2):
-				m.activeTab = TabProjects
-				m.timers = m.timers.CloseDetail()
-				return m, m.projects.Init()
-			case key.Matches(msg, appKeys.Tab3):
 				m.activeTab = TabClients
 				m.timers = m.timers.CloseDetail()
 				return m, m.clients.Init()
-			case key.Matches(msg, appKeys.Tab4):
+			case key.Matches(msg, appKeys.Tab3):
 				m.activeTab = TabReports
 				m.timers = m.timers.CloseDetail()
 				return m, m.reports.Init()
@@ -314,10 +307,6 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			u, c := m.timers.Update(msg)
 			m.timers = u
 			cmds = append(cmds, c)
-		case TabProjects:
-			u, c := m.projects.Update(msg)
-			m.projects = u
-			cmds = append(cmds, c)
 		case TabClients:
 			u, c := m.clients.Update(msg)
 			m.clients = u
@@ -332,17 +321,13 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.timers = u1
 		cmds = append(cmds, c1)
 
-		u2, c2 := m.projects.Update(msg)
-		m.projects = u2
+		u2, c2 := m.clients.Update(msg)
+		m.clients = u2
 		cmds = append(cmds, c2)
 
-		u3, c3 := m.clients.Update(msg)
-		m.clients = u3
+		u3, c3 := m.reports.Update(msg)
+		m.reports = u3
 		cmds = append(cmds, c3)
-
-		u4, c4 := m.reports.Update(msg)
-		m.reports = u4
-		cmds = append(cmds, c4)
 	}
 
 	return m, tea.Batch(cmds...)
@@ -590,8 +575,6 @@ func (m AppModel) renderBody() string {
 	switch m.activeTab {
 	case TabTimers:
 		view = m.timers.View()
-	case TabProjects:
-		view = m.projects.View()
 	case TabClients:
 		view = m.clients.View()
 	case TabReports:
@@ -650,8 +633,6 @@ func (m AppModel) activeViewBusy() bool {
 	switch m.activeTab {
 	case TabTimers:
 		return m.timers.IsBusy()
-	case TabProjects:
-		return m.projects.IsBusy()
 	case TabClients:
 		return m.clients.IsBusy()
 	case TabReports:
@@ -669,8 +650,6 @@ func (m AppModel) activeViewHelp() []views.Hotkey {
 	switch m.activeTab {
 	case TabTimers:
 		return m.timers.Help()
-	case TabProjects:
-		return m.projects.Help()
 	case TabClients:
 		return m.clients.Help()
 	case TabReports:
@@ -685,8 +664,6 @@ func (m AppModel) activeViewFieldErrors() int {
 	switch m.activeTab {
 	case TabTimers:
 		return m.timers.FieldErrors()
-	case TabProjects:
-		return m.projects.FieldErrors()
 	case TabClients:
 		return m.clients.FieldErrors()
 	case TabReports:
