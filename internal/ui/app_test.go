@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/theme"
@@ -137,37 +139,49 @@ func TestRenderBars_MatchWidth(t *testing.T) {
 	for _, w := range []int{40, 80, 120, 200} {
 		m.width = w
 		m.height = 40
-		if got := lipgloss.Width(m.renderTopBar()); got != w {
-			t.Errorf("renderTopBar width at m.width=%d = %d, want %d", w, got, w)
-		}
-		if got := lipgloss.Width(m.renderHotkeyBar()); got != w {
-			t.Errorf("renderHotkeyBar width at m.width=%d = %d, want %d", w, got, w)
-		}
-		if got := lipgloss.Width(m.renderFooter()); got != w {
-			t.Errorf("renderFooter width at m.width=%d = %d, want %d", w, got, w)
+		for name, bar := range map[string]string{"top": m.renderTopBar(), "bottom": m.renderBottomBar()} {
+			for i, line := range strings.Split(bar, "\n") {
+				if got := lipgloss.Width(line); got != w {
+					t.Errorf("%s bar line %d at m.width=%d is %d wide, want %d", name, i, w, got, w)
+				}
+			}
 		}
 	}
 }
 
-// TestRenderTopBar_PlainWordmarkNoIcon guards a deliberate design choice: the
-// top bar used to render "⏱  Notch" in the bright accent color; it's now a
-// plain "Notch" wordmark, since the clock glyph read as clutter rather than
-// identity and the accent color is reserved for things that are actually
-// interactive (the active tab, buttons).
-func TestRenderTopBar_PlainWordmarkNoIcon(t *testing.T) {
+// The tab bar has the ◷ notch wordmark, the numbered tabs, and a primary
+// underline under the active tab's label in the rule below.
+func TestRenderTopBar_WordmarkTabsAndUnderline(t *testing.T) {
 	d := newTestDB(t)
 	m, err := New(d)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	m.width, m.height = 80, 40
+	m.width, m.height = 140, 40
 
-	got := m.renderTopBar()
-	if !strings.Contains(got, "Notch") {
-		t.Errorf("renderTopBar() missing wordmark, got %q", got)
+	lines := strings.Split(plainText(m.renderTopBar()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("top bar has %d lines, want 2", len(lines))
 	}
-	if strings.Contains(got, "⏱") {
-		t.Errorf("renderTopBar() still contains the clock icon, want a plain wordmark: %q", got)
+	if !strings.HasPrefix(lines[0], "  "+theme.GlyphWordmark+" notch") {
+		t.Errorf("tab bar starts %q, want the margin and the wordmark", lines[0])
+	}
+	for i := range tabNames {
+		if !strings.Contains(lines[0], tabLabel(i)) {
+			t.Errorf("tab bar is missing %q: %q", tabLabel(i), lines[0])
+		}
+	}
+	for _, tab := range []int{TabTimers, TabReports} {
+		m.activeTab = tab
+		rule := []rune(strings.Split(plainText(m.renderTopBar()), "\n")[1])
+		col := theme.Margin + lipgloss.Width(wordmark()) + theme.WordmarkGap
+		for i := 0; i < tab; i++ {
+			col += len([]rune(tabLabel(i))) + theme.TabGap
+		}
+		under := string(rule[col : col+len([]rune(tabLabel(tab)))])
+		if strings.Trim(under, "━") != "" || strings.Count(string(rule), "━") != len([]rune(tabLabel(tab))) {
+			t.Errorf("tab %d: rule %q should underline exactly %q", tab, string(rule), tabLabel(tab))
+		}
 	}
 }
 
@@ -237,14 +251,8 @@ func withTestPalette(t *testing.T, p theme.Palette) {
 	views.RefreshTheme()
 }
 
-// TestRenderTopBar_WordmarkUsesInactiveTabColor guards the wordmark's color
-// choice: it went through two revisions in the same session (bright
-// accent -> plain cText -> this) because cText itself still read as "one of
-// the brighter colors" against some themes. appColorDim is the same color
-// already used for inactive tab labels, so the wordmark now reads as a
-// quiet, de-emphasized element rather than competing with the active tab or
-// any button for attention.
-func TestRenderTopBar_WordmarkUsesInactiveTabColor(t *testing.T) {
+// The wordmark is drawn in highlight, as the brand board specifies.
+func TestRenderTopBar_WordmarkUsesHighlight(t *testing.T) {
 	withTestPalette(t, theme.Palette{
 		Primary: "#111111", Accent: "#222222", Success: "#333333",
 		Warning: "#444444", Danger: "#555555", Text: "#e5e4e8",
@@ -261,8 +269,8 @@ func TestRenderTopBar_WordmarkUsesInactiveTabColor(t *testing.T) {
 
 	forceTrueColor(t)
 	got := m.renderTopBar()
-	if fg := activeForegroundAt(got, "Notch"); fg != "172;171;174" {
-		t.Errorf("wordmark foreground = %q, want 172;171;174 (Dim, matching the inactive-tab color)", fg)
+	if fg := activeForegroundAt(got, "notch"); fg != "102;102;102" {
+		t.Errorf("wordmark foreground = %q, want 102;102;102 (Highlight)", fg)
 	}
 }
 
@@ -288,13 +296,10 @@ func TestChromeRows_MatchesActualBarHeights(t *testing.T) {
 	m.width, m.height = 100, 40
 
 	top := lipgloss.Height(m.renderTopBar())
-	hotkey := lipgloss.Height(m.renderHotkeyBar())
-	footer := lipgloss.Height(m.renderFooter())
-	total := top + hotkey + footer
-
-	if total != ChromeRows {
-		t.Errorf("actual chrome height = %d (top=%d hotkey=%d footer=%d), but ChromeRows = %d",
-			total, top, hotkey, footer, ChromeRows)
+	bottom := lipgloss.Height(m.renderBottomBar())
+	if total := top + bottom; total != ChromeRows {
+		t.Errorf("actual chrome height = %d (top=%d bottom=%d), but ChromeRows = %d",
+			total, top, bottom, ChromeRows)
 	}
 }
 
@@ -322,7 +327,9 @@ func TestRenderBody_MatchWidth(t *testing.T) {
 	}
 }
 
-func TestRenderFooter_ShowsRunningTimer(t *testing.T) {
+// The running timer's task and elapsed time sit at the right of the tab
+// bar, on every tab.
+func TestRenderTopBar_ShowsRunningTimer(t *testing.T) {
 	d := newTestDB(t)
 	c, err := d.CreateClient("Acme", 100)
 	if err != nil {
@@ -340,14 +347,13 @@ func TestRenderFooter_ShowsRunningTimer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	// 120 rather than a narrower width: the running pill's caps + extra
-	// padding eat into the task-name budget, so a narrower width would
-	// truncate "build feature" before this assertion even gets to check it.
 	m.width = 120
-
-	footer := m.renderFooter()
-	if !strings.Contains(footer, "build feature") {
-		t.Errorf("renderFooter() should show the running entry's task, got: %q", footer)
+	for _, tab := range []int{TabTimers, TabClients} {
+		m.activeTab = tab
+		bar := plainText(m.renderTopBar())
+		if !strings.Contains(bar, "build feature") || !strings.Contains(bar, theme.GlyphLive+" 0:00:0") {
+			t.Errorf("tab %d: tab bar should show the running task and its pill, got: %q", tab, bar)
+		}
 	}
 }
 
@@ -417,7 +423,7 @@ func TestReportsEntriesView_LongNoteDoesNotOverflow(t *testing.T) {
 	}
 }
 
-func TestRenderFooter_IdleWhenNoRunningEntry(t *testing.T) {
+func TestRenderTopBar_IdleWhenNoRunningEntry(t *testing.T) {
 	d := newTestDB(t)
 	m, err := New(d)
 	if err != nil {
@@ -425,8 +431,214 @@ func TestRenderFooter_IdleWhenNoRunningEntry(t *testing.T) {
 	}
 	m.width = 100
 
-	footer := m.renderFooter()
-	if !strings.Contains(footer, "idle") {
-		t.Errorf("renderFooter() should show 'idle' with no running entry, got: %q", footer)
+	if bar := m.renderTopBar(); !strings.Contains(bar, "idle") {
+		t.Errorf("renderTopBar() should show 'idle' with no running entry, got: %q", bar)
+	}
+}
+
+// The bottom line carries the view's keys on the left and the latest status
+// on the right; keys that don't fit are dropped whole.
+func TestRenderBottomBar_KeysAndStatus(t *testing.T) {
+	d := newTestDB(t)
+	m, err := New(d)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	m.width, m.height = 140, 40
+	m.timers.SetSize(ContentWidth(140), 36)
+	m.statusMsg = `Started "Pricing page layout"`
+	line := strings.Split(plainText(m.renderBottomBar()), "\n")[1]
+	for _, want := range []string{" n  new", " space  start/stop", " d  delete", `✓ Started "Pricing page layout"`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("bottom line %q is missing %q", line, want)
+		}
+	}
+	m.width = 40
+	m.err = "Stop the timer before invoicing"
+	line = strings.Split(plainText(m.renderBottomBar()), "\n")[1]
+	if !strings.Contains(line, "✕ ") || strings.Count(line, " n  new") > 1 {
+		t.Errorf("narrow bottom line: %q", line)
+	}
+	if strings.Contains(line, "start/sto") && !strings.Contains(line, "start/stop") {
+		t.Errorf("a key was cut mid-chip: %q", line)
+	}
+}
+
+// The running pill keeps its place on a short tab bar: the task name goes
+// first, then the inactive tabs' names, then the wordmark's name.
+func TestRenderTopBar_PillHasPriority(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	for _, w := range []int{MinWidth, 70, 80, 100, 140} {
+		m.width = w
+		for _, tab := range []int{TabTimers, TabProjects, TabReports} {
+			m.activeTab = tab
+			lines := strings.Split(plainText(m.renderTopBar()), "\n")
+			if got := lipgloss.Width(lines[0]); got != w {
+				t.Errorf("%d cols: tab bar is %d wide", w, got)
+			}
+			if !regexp.MustCompile(theme.GlyphLive + ` \d+:\d\d:\d\d   $`).MatchString(lines[0]) {
+				t.Errorf("%d cols, tab %d: the pill is cut: %q", w, tab, lines[0])
+			}
+			if !strings.Contains(lines[0], tabNames[tab]) {
+				t.Errorf("%d cols: the active tab's name is gone: %q", w, lines[0])
+			}
+			// The underline sits under the active tab's label.
+			rule := []rune(lines[1])
+			from := strings.IndexRune(string(rule), '━')
+			label := []rune(lines[0])[len([]rune(string(rule)[:from])):]
+			if from < 0 || !strings.HasPrefix(string(label), fmt.Sprintf(" %d %s ", tab+1, tabNames[tab])) {
+				t.Errorf("%d cols, tab %d: underline at %d doesn't sit under the tab: %q / %q", w, tab, from, lines[0], lines[1])
+			}
+		}
+	}
+	m.width, m.activeTab = 140, TabTimers
+	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, "◷ notch") || !strings.Contains(bar, "2 Projects") || !strings.Contains(bar, "Pricing page layout") {
+		t.Errorf("a wide bar should keep everything: %q", bar)
+	}
+}
+
+// A task in wide characters is cut by display width, so it can't push the
+// pill off the bar.
+func TestRenderTopBar_WideCharacterTask(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 100)
+	p, _ := d.CreateProject(c.ID, "Website")
+	if _, err := d.StartEntry(p.ID, "日本語のとても長いタスク名前をここに書きます🎉🎉🎉🎉🎉🎉"); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.running, _ = d.GetRunningEntry()
+	for _, w := range []int{80, 100} {
+		m.width = w
+		line := strings.Split(plainText(m.renderTopBar()), "\n")[0]
+		if lipgloss.Width(line) != w || !regexp.MustCompile(theme.GlyphLive+` \d+:\d\d:\d\d   $`).MatchString(line) {
+			t.Errorf("%d cols: %q (%d wide)", w, line, lipgloss.Width(line))
+		}
+	}
+	if got := truncateStr("日本語テキスト", 5); got != "日本…" {
+		t.Errorf("truncateStr by width = %q, want 日本…", got)
+	}
+}
+
+// Below the minimum size the whole screen is a centred note, not a layout
+// that wraps over itself.
+func TestView_TooSmall(t *testing.T) {
+	for _, sz := range [][2]int{{MinWidth - 1, 40}, {120, MinHeight - 1}, {20, 5}} {
+		m := sampleApp(t, sz[0], sz[1])
+		out := m.View()
+		lines := strings.Split(out, "\n")
+		if len(lines) != sz[1] {
+			t.Errorf("%v: %d lines", sz, len(lines))
+		}
+		for _, l := range lines {
+			if lipgloss.Width(l) != sz[0] {
+				t.Errorf("%v: a line is %d wide", sz, lipgloss.Width(l))
+			}
+		}
+		got := plainText(out)
+		want := fmt.Sprintf("need at least %d×%d", MinWidth, MinHeight)
+		if sz[0] >= lipgloss.Width(want) && (!strings.Contains(got, "Terminal too small") || !strings.Contains(got, want)) {
+			t.Errorf("%v: no too-small note:\n%s", sz, got)
+		}
+		if strings.Contains(got, "TASK") {
+			t.Errorf("%v: the layout still draws", sz)
+		}
+	}
+	m := sampleApp(t, MinWidth, MinHeight)
+	if got := plainText(m.View()); strings.Contains(got, "Terminal too small") || !strings.Contains(got, "TASK") {
+		t.Errorf("at exactly the minimum the layout should draw:\n%s", got)
+	}
+}
+
+// q quit ends the key line when there's room, and is the first key dropped.
+func TestRenderBottomBar_Quit(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	if line := plainText(m.renderBottomBar()); !strings.Contains(line, "d  delete    q  quit") {
+		t.Errorf("wide key line should end in q quit: %q", line)
+	}
+	m.width = 75
+	line := plainText(m.renderBottomBar())
+	if strings.Contains(line, "q  quit") || !strings.Contains(line, "e  edit") {
+		t.Errorf("a short key line should drop q quit first: %q", line)
+	}
+}
+
+// With no message, every chip that fits is shown: the key gap is only
+// kept between the keys and a message.
+func TestRenderBottomBar_NoMessageNoGap(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	m.err, m.statusMsg = "", ""
+	need := 0
+	for i, h := range append(m.activeViewHelp(), views.Hotkey{Key: "q", Label: "quit"}) {
+		if i > 0 {
+			need += len(hotkeySep)
+		}
+		need += hotkeyChipWidth(h)
+	}
+	m.width = need + 2*theme.Margin // every key, exactly
+	if line := plainText(m.renderBottomBar()); !strings.Contains(line, "q  quit") {
+		t.Errorf("at %d columns the keys fit exactly, but q quit was dropped: %q", m.width, line)
+	}
+}
+
+// Switching tabs closes the compact layout's details.
+func TestTabSwitch_ClosesDetails(t *testing.T) {
+	m := sampleApp(t, 90, 32)
+	step := func(msg tea.Msg) {
+		u, _ := m.Update(msg)
+		m = u.(AppModel)
+	}
+	for _, k := range []rune{'1', '2', '3', '4'} {
+		step(runeKey('1'))
+		step(tea.KeyMsg{Type: tea.KeyEnter})
+		if !strings.Contains(plainText(m.View()), "╭─ Entry") {
+			t.Fatal("setup: enter should open the details")
+		}
+		step(runeKey(k))
+		step(runeKey('1'))
+		if strings.Contains(plainText(m.View()), "╭─ Entry") {
+			t.Errorf("after switching to tab %c and back, the details are still open", k)
+		}
+	}
+}
+
+// The pill cuts the running time to whole seconds, as the Timers view does,
+// so the two never disagree by a rounded-up second.
+func TestRenderTopBar_PillTruncatesSeconds(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	r := *m.running
+	r.StartTime = time.Now().Add(-(time.Minute + 700*time.Millisecond))
+	m.running = &r
+	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, theme.GlyphLive+" 0:01:00 ") {
+		t.Errorf("pill should read 0:01:00 for 1m0.7s: %q", bar)
+	}
+}
+
+// A status or error message takes the room it needs before the keys do.
+func TestRenderBottomBar_MessageBeforeKeys(t *testing.T) {
+	m := sampleApp(t, MinWidth, 30)
+	m.err = "Mark as invoiced first (press i)"
+	line := strings.Split(plainText(m.renderBottomBar()), "\n")[1]
+	if !strings.Contains(line, "✕ Mark as invoiced first (press i)") {
+		t.Errorf("%d cols: the error is cut: %q", MinWidth, line)
+	}
+	if lipgloss.Width(line) != MinWidth {
+		t.Errorf("line is %d wide", lipgloss.Width(line))
+	}
+}
+
+// At 22 rows a wide terminal gets the compact Timers layout, every key
+// reachable; at 23 the wide one, with its whole pane.
+func TestView_WideNeedsRows(t *testing.T) {
+	short := plainText(sampleApp(t, 130, MinHeight).View())
+	if strings.Contains(short, "NOW TRACKING") || !strings.Contains(short, "enter for details") {
+		t.Errorf("130×%d should be compact:\n%s", MinHeight, short)
+	}
+	tall := plainText(sampleApp(t, 130, MinHeight+1).View())
+	if !strings.Contains(tall, "NOW TRACKING") || !strings.Contains(tall, "d  delete") {
+		t.Errorf("130×%d should be wide with the whole pane:\n%s", MinHeight+1, tall)
 	}
 }

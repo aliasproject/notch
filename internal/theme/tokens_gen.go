@@ -13,7 +13,9 @@ var Default = Palette{
 	Accent: "#9DC6E9",
 	// Paid status, the running pill. Aether's green.
 	Success: "#99C2ED",
-	// Invoiced status, section titles and day headers. Aether's yellow.
+	// Section titles and invoiced status in Reports, and the unbilled total in
+	// the Timers hero. (The Timers list draws invoiced in accent and day headers
+	// in primary.) Aether's yellow.
 	Warning: "#A4CBF7",
 	// Delete actions and confirm borders, field errors. Aether's red; the only
 	// warm hue.
@@ -46,16 +48,87 @@ const (
 	GlyphCursor = "▌"
 	// The dot in the footer: in the running pill, and in subtle when idle.
 	GlyphLive = "●"
-	// Status: not invoiced yet. Redesign (ALI-2615): not drawn yet.
+	// Status: not invoiced yet, in subtle.
 	GlyphUnbilled = "○"
-	// Status: invoiced, not paid. Redesign (ALI-2615): not drawn yet.
+	// Status: invoiced, not paid, in accent.
 	GlyphInvoiced = "◐"
-	// Status: paid. Redesign (ALI-2615): not drawn yet.
+	// Status: paid, in success.
 	GlyphPaid = "●"
-	// Status: the timer is running. Redesign (ALI-2615): not drawn yet.
+	// Status: the timer is running, in success; also marks the running timer in
+	// the compact hero.
 	GlyphRunning = "▶"
 )
 
 // Gutter (tui-gutter). TUI: columns before every list row for the row cursor
 // (glyph-cursor and a space). Report columns leave the same room.
 const Gutter = 2
+
+// Margin (tui-margin). TUI: blank columns on each side of the content column,
+// and before the tab bar's wordmark.
+const Margin = 2
+
+// WideMin (tui-wide). TUI: the narrowest terminal that gets the wide layout:
+// the Timers hero with block digits, the CLIENT › PROJECT column and the
+// entry detail pane. The wide layout also needs 23 rows, so the pane fits its
+// borders, the task and its five keys below the hero and range chips
+// (computed in timers_view.go's wide()); narrower or shorter terminals get
+// the compact layout.
+const WideMin = 120
+
+// DetailWidth (tui-detail-width). TUI: the entry detail pane's width, borders
+// included, beside the Timers list in the wide layout.
+const DetailWidth = 42
+
+// DetailLabel (tui-detail-label). TUI: the label column in the entry detail
+// pane (Task, Client, Duration…).
+const DetailLabel = 10
+
+// DetailNoteRows (tui-detail-note-rows). TUI: the most rows an entry's notes
+// take in the detail pane; longer notes end in an ellipsis.
+const DetailNoteRows = 3
+
+// PaneGap (tui-pane-gap). TUI: blank columns between the Timers list and the
+// entry detail pane in the wide layout.
+const PaneGap = 2
+
+// ColTrail (tui-col-trail). TUI: the blank column after the Timers list's
+// last column, day subtotals and total.
+const ColTrail = 1
+
+// WordmarkGap (tui-wordmark-gap). TUI: blank columns between the wordmark and
+// the first tab in the tab bar.
+const WordmarkGap = 4
+
+// TabGap (tui-tab-gap). TUI: blank columns between tabs, and after the
+// wordmark's mark when a narrow tab bar shortens it.
+const TabGap = 2
+
+// KeyGap (tui-key-gap). TUI: blank columns between keys on the hotkey line.
+const KeyGap = 3
+
+// ColDuration (tui-col-duration). TUI: the Timers list's DURATION column,
+// right-aligned, in cells.
+const ColDuration = 10
+
+// ColGap (tui-col-gap). TUI: the gap between the Timers list's DURATION and
+// STATUS columns.
+const ColGap = 2
+
+// ColStatus (tui-col-status). TUI: the Timers list's STATUS column in the
+// wide layout, room for its longest value (◐ invoiced). The compact layout
+// gives STATUS 5/12 of the flexible width, never less than this.
+const ColStatus = 12
+
+// ColEarned (tui-col-earned). TUI: the Timers list's EARNED column,
+// right-aligned, in cells.
+const ColEarned = 10
+
+// HeroRows (tui-hero-rows). TUI: rows the wide Timers hero takes, borders
+// included: four rows for the label, task, place and meta line beside three
+// rows of block digits.
+const HeroRows = 6
+
+// HeroRowsCompact (tui-hero-rows-compact). TUI: rows the compact Timers hero
+// takes, borders included: the task and elapsed time, then the place and
+// today's total.
+const HeroRowsCompact = 4

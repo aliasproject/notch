@@ -6,7 +6,21 @@ package ui
 // gets, in cells. Wider terminals pad both sides.
 const MaxContentWidth = 150
 
-// ChromeRows (tui-chrome-rows). TUI: rows taken by the top bar, hotkey bar
-// and footer (3 each, measured from their real output). Content gets the
-// rest.
-const ChromeRows = 9
+// ChromeRows (tui-chrome-rows). TUI: rows taken by the chrome: the tab bar
+// and its rule at the top, and a rule and the hotkey and status line at the
+// bottom (measured from their real output). Content gets the rest.
+const ChromeRows = 4
+
+// MinWidth (tui-min-width). TUI: the narrowest terminal notch draws, in
+// cells, measured from the views: the widest fixed line is the Projects tab's
+// at 57 cells, 61 with the two margins; the compact Timers range chips need
+// 48. Narrower terminals get a centred "Terminal too small" message.
+const MinWidth = 64
+
+// MinHeight (tui-min-height). TUI: the shortest terminal notch draws, in
+// rows: the chrome (4), the body's top and bottom padding (2), the compact
+// Timers screen's fixed rows (14) and two list rows (a day header and the
+// selected entry). A wide terminal this short gets the compact layout, since
+// the wide one needs 23 rows (see tui-wide). Shorter terminals get a centred
+// "Terminal too small" message.
+const MinHeight = 22

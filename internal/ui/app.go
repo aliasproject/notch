@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Tab indices
@@ -22,31 +23,25 @@ const (
 	TabReports  = 3
 )
 
-// hotkeySep separates hotkey chips in the hotkey bar.
-const hotkeySep = "   ·   "
-
-// hotkeyGlobal lists the hotkeys shown on every tab, appended after the
-// active view's contextual keys in the hotkey bar.
-var hotkeyGlobal = []views.Hotkey{{Key: "1-4", Label: "tabs"}, {Key: "q", Label: "quit"}}
-
 var tabNames = []string{"Timers", "Projects", "Clients", "Reports"}
 
 // palette mirrors views/common.go's theme.Colors — kept as its own copy since
-// app.go's bars are self-contained (see renderTopBar/renderFooter/
-// renderHotkeyBar, which rebuild their lipgloss.Styles from these vars on
+// app.go's bars are self-contained (see renderTopBar and renderBottomBar,
+// which rebuild their lipgloss.Styles from these vars on
 // every render call, unlike views' cached Style* vars). refreshAppTheme keeps
 // this copy in sync with theme.Colors — called at init and again whenever
 // theme.CheckReload reports a change (see the TickMsg handler below).
 var (
-	appColorPrimary lipgloss.Color
-	appColorGreen   lipgloss.Color
-	appColorDanger  lipgloss.Color
-	appColorDim     lipgloss.Color
-	appColorSubtle  lipgloss.Color
-	appColorText    lipgloss.Color
-	appColorBg      lipgloss.Color
-	appColorBgAlt   lipgloss.Color
-	appColorBorder  lipgloss.Color
+	appColorPrimary   lipgloss.Color
+	appColorGreen     lipgloss.Color
+	appColorDanger    lipgloss.Color
+	appColorDim       lipgloss.Color
+	appColorSubtle    lipgloss.Color
+	appColorText      lipgloss.Color
+	appColorBg        lipgloss.Color
+	appColorBgAlt     lipgloss.Color
+	appColorBorder    lipgloss.Color
+	appColorHighlight lipgloss.Color
 )
 
 func init() { refreshAppTheme() }
@@ -61,6 +56,7 @@ func refreshAppTheme() {
 	appColorBg = theme.Colors.Bg
 	appColorBgAlt = theme.Colors.BgAlt
 	appColorBorder = theme.Colors.Border
+	appColorHighlight = theme.Colors.Highlight
 }
 
 // TickMsg is sent every second to update the running timer display.
@@ -264,15 +260,19 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			case key.Matches(msg, appKeys.Tab1):
 				m.activeTab = TabTimers
+				m.timers = m.timers.CloseDetail()
 				return m, m.timers.Init()
 			case key.Matches(msg, appKeys.Tab2):
 				m.activeTab = TabProjects
+				m.timers = m.timers.CloseDetail()
 				return m, m.projects.Init()
 			case key.Matches(msg, appKeys.Tab3):
 				m.activeTab = TabClients
+				m.timers = m.timers.CloseDetail()
 				return m, m.clients.Init()
 			case key.Matches(msg, appKeys.Tab4):
 				m.activeTab = TabReports
+				m.timers = m.timers.CloseDetail()
 				return m, m.reports.Init()
 			}
 		}
@@ -341,286 +341,199 @@ func (m AppModel) View() string {
 	if m.width == 0 {
 		return ""
 	}
+	if m.width < MinWidth || m.height < MinHeight {
+		return m.viewTooSmall()
+	}
 
 	return lipgloss.JoinVertical(lipgloss.Left,
 		m.renderTopBar(),
 		m.renderBody(),
-		m.renderHotkeyBar(),
-		m.renderFooter(),
+		m.renderBottomBar(),
 	)
 }
 
-// renderTopBar renders a full-width bar with: app name | tabs centered.
-// Keep it simple: build a plain string, then render it once in a styled container.
-func (m AppModel) renderTopBar() string {
-	// Every fragment below carries an explicit Background(appColorBgAlt): each
-	// .Render() call emits its own trailing SGR reset, so once fragments are
-	// concatenated into `line` and handed to the outer Background()-wrapped
-	// style, any fragment (or raw gap) without its own background would show
-	// the terminal's default background instead of the bar color.
-	barBg := lipgloss.NewStyle().Background(appColorBgAlt)
+// viewTooSmall fills the terminal with a centred note of the size notch
+// needs, instead of a layout that would wrap and overlap below it.
+func (m AppModel) viewTooSmall() string {
+	msg := truncateStr("Terminal too small", m.width) + "\n" +
+		truncateStr(fmt.Sprintf("need at least %d×%d", MinWidth, MinHeight), m.width)
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+		lipgloss.NewStyle().Foreground(appColorText).Background(appColorBg).Align(lipgloss.Center).Render(msg),
+		lipgloss.WithWhitespaceBackground(appColorBg))
+}
 
-	// ── app name (left) ───────────────────────────────────────────────────────
-	// Muted wordmark, no icon: accent color is reserved for things that are
-	// actually interactive (the active tab, buttons), and a clock glyph next
-	// to the name was more clutter than identity. appColorDim (the inactive
-	// tab color) reads as quieter/more minimal here than full-brightness
-	// appColorText, which in some themes is close enough to the active-tab
-	// color to compete with it for attention.
-	appName := barBg.
-		Foreground(appColorDim).
-		Bold(true).
-		Padding(0, 1).
-		Render("Notch")
+// paint renders s in fg on bg, bold or not. Every fragment of a bar carries
+// its own background: each Render ends with an SGR reset, so an unstyled
+// gap would show the terminal's default background instead of the bar's.
+func paint(s string, fg, bg lipgloss.Color, bold bool) string {
+	return lipgloss.NewStyle().Foreground(fg).Background(bg).Bold(bold).Render(s)
+}
 
-	// ── tabs (center) ─────────────────────────────────────────────────────────
-	activeSty := barBg.
-		Foreground(appColorText).
-		Bold(true).
-		Padding(0, 2)
-	inactiveSty := barBg.
-		Foreground(appColorDim).
-		Padding(0, 2)
-	sepSty := barBg.Foreground(appColorSubtle)
+// tabLabel is one tab in the tab bar: " 1 Timers ".
+func tabLabel(i int) string { return fmt.Sprintf(" %d %s ", i+1, tabNames[i]) }
 
-	var tabParts []string
-	for i, name := range tabNames {
+func wordmark() string { return theme.GlyphWordmark + " notch" }
+
+// tabStrip is the tab bar's left side at one level of compression: 0 is the
+// full wordmark and tab names; 1 keeps only the active tab's name; 2 also
+// shortens the wordmark to its mark. under is the active tab's columns, for
+// the underline in the rule below.
+type tabStrip struct {
+	s                  string
+	width              int
+	underFrom, underTo int
+}
+
+func (m AppModel) tabStrip(level int) tabStrip {
+	bg := appColorBgAlt
+	mark, gap := wordmark(), strings.Repeat(" ", theme.WordmarkGap)
+	if level >= 2 {
+		mark, gap = theme.GlyphWordmark, strings.Repeat(" ", theme.TabGap)
+	}
+	st := tabStrip{s: paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false) +
+		paint(mark, appColorHighlight, bg, true) + paint(gap, appColorText, bg, false)}
+	col := theme.Margin + lipgloss.Width(mark) + len(gap)
+	for i := range tabNames {
+		if i > 0 {
+			st.s += paint(strings.Repeat(" ", theme.TabGap), appColorText, bg, false)
+			col += theme.TabGap
+		}
+		num, name, _ := strings.Cut(strings.TrimSpace(tabLabel(i)), " ")
+		nameFg, bold := appColorDim, false
 		if i == m.activeTab {
-			tabParts = append(tabParts, activeSty.Render(name))
-		} else {
-			tabParts = append(tabParts, inactiveSty.Render(name))
+			nameFg, bold = appColorText, true
+		} else if level >= 1 {
+			name = ""
 		}
+		label := " " + num + " "
+		st.s += paint(" ", appColorText, bg, false) + paint(num, appColorSubtle, bg, false)
+		if name != "" {
+			label += name + " "
+			st.s += paint(" ", appColorText, bg, false) + paint(name, nameFg, bg, bold)
+		}
+		st.s += paint(" ", appColorText, bg, false)
+		if i == m.activeTab {
+			st.underFrom, st.underTo = col, col+lipgloss.Width(label)
+		}
+		col += lipgloss.Width(label)
 	}
-	tabRow := strings.Join(tabParts, sepSty.Render(" │ "))
-
-	// ── layout: logo flush left, tabs centred on the full window width ───────
-	appW := lipgloss.Width(appName)
-	tabW := lipgloss.Width(tabRow)
-
-	// left of tabs = (m.width - tabW)/2; the logo occupies appW of that, so the
-	// gap between logo and tabs is that offset minus the logo width.
-	leftGap := (m.width-tabW)/2 - appW
-	if leftGap < 0 {
-		leftGap = 0
-	}
-
-	line := appName + barBg.Render(strings.Repeat(" ", leftGap)) + tabRow
-
-	// Render the whole line once inside the bar container (padding adds top/bottom rows)
-	return lipgloss.NewStyle().
-		Background(appColorBgAlt).
-		Foreground(appColorText).
-		Width(m.width).
-		Padding(1, 0).
-		Render(line)
+	st.width = col
+	return st
 }
 
-// renderHotkeyBar renders a full-width, fixed-position row of hotkeys: the
-// active view's contextual keys and the global app keys as a single centered
-// line. Unlike renderFooter, its content depends only on m.activeTab + that
-// view's current mode — never on transient state (errors/status/busy) — so
-// it never moves with content length and is never overwritten by a status
-// message.
-// hotkeyKeyCapStyle renders a hotkey's Key in a small boxed "cap" — a
-// background-filled rectangle — so it reads as a distinct button separate
-// from its plain-text label, the common hotkey-bar convention.
-func hotkeyKeyCapStyle() lipgloss.Style {
-	return lipgloss.NewStyle().
-		Bold(true).
-		Foreground(appColorText).
-		Background(appColorBgAlt).
-		Padding(0, 1)
-}
-
-// renderHotkeyChip renders one "[key] label" pair using capStyle for the
-// boxed key and appColorSubtle for the label.
-func renderHotkeyChip(h views.Hotkey, capStyle lipgloss.Style) string {
-	return capStyle.Render(h.Key) +
-		lipgloss.NewStyle().Background(appColorBg).Foreground(appColorSubtle).Render(" "+h.Label)
-}
-
-// hotkeyChipWidth returns the rendered width of h as drawn by renderHotkeyChip.
-func hotkeyChipWidth(h views.Hotkey) int {
-	return lipgloss.Width(h.Key) + 2 /* cap padding */ + 1 /* space */ + lipgloss.Width(h.Label)
-}
-
-func (m AppModel) renderHotkeyBar() string {
-	pad := 2
-	inner := max(10, m.width-pad*2)
-	capStyle := hotkeyKeyCapStyle()
-	sepStyle := lipgloss.NewStyle().Background(appColorBg).Foreground(appColorSubtle)
-
-	renderRow := func(hs []views.Hotkey) string {
-		parts := make([]string, len(hs))
-		for i, h := range hs {
-			parts[i] = renderHotkeyChip(h, capStyle)
-		}
-		return strings.Join(parts, sepStyle.Render(hotkeySep))
-	}
-
-	globalWidth := 0
-	for i, h := range hotkeyGlobal {
-		globalWidth += hotkeyChipWidth(h)
-		if i > 0 {
-			globalWidth += lipgloss.Width(hotkeySep)
-		}
-	}
-
-	// Context hotkeys are dropped wholesale (never mid-chip truncated) once
-	// they no longer fit, so a narrow terminal never cuts a key cap in half.
-	maxContext := max(0, inner-globalWidth-lipgloss.Width(hotkeySep))
-	var context []views.Hotkey
-	w := 0
-	for i, h := range m.activeViewHelp() {
-		cw := hotkeyChipWidth(h)
-		if i > 0 {
-			cw += lipgloss.Width(hotkeySep)
-		}
-		if w+cw > maxContext {
-			break
-		}
-		w += cw
-		context = append(context, h)
-	}
-
-	combined := renderRow(hotkeyGlobal)
-	if len(context) > 0 {
-		combined = renderRow(context) + sepStyle.Render(hotkeySep) + combined
-	}
-
-	return lipgloss.NewStyle().
-		Width(m.width).
-		Padding(1, pad).
-		// PaddingTop(1).
-		Align(lipgloss.Center).
-		Background(appColorBg).
-		Foreground(appColorSubtle).
-		Render(combined)
-}
-
-// renderFooter renders a full-width status bar: the running timer on the left,
-// errors/status/help on the right.
-func (m AppModel) renderFooter() string {
-	pad := 2
-	inner := m.width - pad*2
-	if inner < 10 {
-		inner = 10
-	}
-
-	rightBudget := 62
-	if inner-rightBudget < 20 {
-		rightBudget = inner / 3
-	}
-	if rightBudget < 10 {
-		rightBudget = 10
-	}
-
-	// Every fragment below carries an explicit Background(appColorBgAlt) for the
-	// same reason as renderTopBar: each .Render() ends with its own SGR reset,
-	// so an un-backgrounded fragment (or raw gap) would show the terminal's
-	// default background instead of the bar color once concatenated together.
-	barBg := lipgloss.NewStyle().Background(appColorBgAlt)
-
-	// ── left: running timer (or idle hint) ────────────────────────────────────
-	// The running box below has Padding(0, 2), so its "●" sits two columns in
-	// from its own left edge — the idle "●" gets the same two-column inset so
-	// the dot lands in the exact same spot either way.
-	var left string
-	if m.running == nil {
-		left = barBg.Render("  ") + barBg.Foreground(appColorSubtle).Render(theme.GlyphLive) +
-			barBg.Render("  ") + barBg.Foreground(appColorDim).Render("idle")
+// renderTopBar renders the tab bar and the rule under it: the wordmark, the
+// numbered tabs, and the running timer (or idle) on the right; the rule
+// carries a primary underline under the active tab. The running pill comes
+// first: when the bar is short, the task name goes, then the inactive tabs'
+// names, then the wordmark's name.
+func (m AppModel) renderTopBar() string {
+	bg := appColorBgAlt
+	margin := paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false)
+	var pill string
+	if r := m.running; r != nil {
+		// Whole seconds, cut rather than rounded, like the Timers view's
+		// hero and rows, so the pill never runs a second ahead of them.
+		elapsed := max(0, time.Since(r.StartTime).Truncate(time.Second))
+		pill = paint(" "+theme.GlyphLive+" "+model.FormatDuration(elapsed)+" ", appColorBg, appColorGreen, true)
 	} else {
-		r := m.running
-		pill := lipgloss.NewStyle().
-			Background(appColorGreen).
-			Foreground(appColorBg).
-			Bold(true).
-			Padding(0, 2).
-			Render(theme.GlyphLive + "  " + model.FormatDuration(r.Duration()))
-		pillW := lipgloss.Width(pill)
+		pill = paint(theme.GlyphLive+" idle", appColorSubtle, bg, false)
+	}
+	pillW := lipgloss.Width(pill) + theme.Margin
 
-		leftBudget := inner - rightBudget - 2
-		if leftBudget < pillW {
-			leftBudget = pillW
-		}
-
-		taskMax := leftBudget - pillW - 4
-		if taskMax < 4 {
-			taskMax = 4
-		}
-		task := barBg.
-			Foreground(appColorText).
-			Bold(true).
-			Render(truncateStr(r.Task, taskMax))
-		left = pill + barBg.Render("  ") + task
-
-		if r.Project != nil {
-			rest := leftBudget - lipgloss.Width(left) - 2
-			if rest >= 6 {
-				left += barBg.Render("  ") + barBg.
-					Foreground(appColorDim).
-					Render(truncateStr(r.Project.Client.Name+" › "+r.Project.Name, rest))
-			}
-		}
+	st := m.tabStrip(0)
+	for level := 1; level <= 2 && st.width+1+pillW > m.width; level++ {
+		st = m.tabStrip(level)
 	}
 
-	// ── right: error, status, or busy-mode hint ───────────────────────────────
-	// Hotkeys live in the dedicated bar rendered by renderHotkeyBar(), one row
-	// up — so when idle (no error/status, view not busy) this is intentionally
-	// blank rather than falling back to a generic hotkey list.
-	var rightText string
-	var rightStyle lipgloss.Style
+	right := pill + margin
+	if r := m.running; r != nil {
+		if room := m.width - st.width - pillW - 3; room >= 4 {
+			right = paint(truncateStr(r.Task, room)+" ", appColorText, bg, false) + right
+		}
+	}
+	gap := max(1, m.width-st.width-lipgloss.Width(right))
+	line := st.s + paint(strings.Repeat(" ", gap), appColorText, bg, false) + right
+	line = lipgloss.NewStyle().MaxWidth(m.width).Render(line)
+
+	underFrom, underTo := min(st.underFrom, m.width), min(st.underTo, m.width)
+	ruleLine := paint(strings.Repeat("─", underFrom), appColorBorder, appColorBg, false) +
+		paint(strings.Repeat("━", underTo-underFrom), appColorPrimary, appColorBg, false) +
+		paint(strings.Repeat("─", max(0, m.width-underTo)), appColorBorder, appColorBg, false)
+	return line + "\n" + ruleLine
+}
+
+// hotkeySep separates hotkey chips in the hotkey line.
+var hotkeySep = strings.Repeat(" ", theme.KeyGap)
+
+// renderHotkeyChip renders one key: its cap (the key on bg_alt) and label.
+func renderHotkeyChip(h views.Hotkey) string {
+	return paint(" "+h.Key+" ", appColorText, appColorBgAlt, true) +
+		paint(" "+h.Label, appColorSubtle, appColorBg, false)
+}
+
+func hotkeyChipWidth(h views.Hotkey) int {
+	return lipgloss.Width(h.Key) + 2 + 1 + lipgloss.Width(h.Label)
+}
+
+// renderBottomBar renders a rule, then one line: the active view's keys
+// on the left and the latest status or error on the right. The message
+// comes first: it takes the room it needs (cut only past the whole line),
+// and the keys get what's left, dropped whole from the end, never cut
+// mid-chip.
+func (m AppModel) renderBottomBar() string {
+	bg := appColorBg
+	inner := max(10, m.width-2*theme.Margin)
+
+	var msg string
 	switch {
 	case m.err != "":
-		rightText = "✖  " + m.err
-		rightStyle = barBg.Foreground(appColorDanger).Bold(true)
+		msg = paint(truncateStr("✕ "+m.err, inner), appColorDanger, bg, true)
 	case m.statusMsg != "":
-		rightText = "✔  " + m.statusMsg
-		rightStyle = barBg.Foreground(appColorGreen).Bold(true)
-	case m.activeViewBusy():
-		rightText = "enter confirm  ·  esc cancel  ·  tab next field"
-		rightStyle = barBg.Foreground(appColorSubtle)
+		msg = paint(truncateStr("✓ "+m.statusMsg, inner), appColorGreen, bg, false)
 	}
-	right := rightStyle.Render(truncateStr(rightText, rightBudget))
-
-	lw := lipgloss.Width(left)
-	rw := lipgloss.Width(right)
-	gap := inner - lw - rw
-	if gap < 2 {
-		gap = 2
+	room := inner
+	if msg != "" {
+		room -= lipgloss.Width(msg) + theme.KeyGap
 	}
 
-	line := left + barBg.Render(strings.Repeat(" ", gap)) + right
+	// q quit comes last, so it's the first key dropped when the line is
+	// short.
+	keys, w := "", 0
+	for i, h := range append(m.activeViewHelp(), views.Hotkey{Key: "q", Label: "quit"}) {
+		cw := hotkeyChipWidth(h)
+		if i > 0 {
+			cw += len(hotkeySep)
+		}
+		if w+cw > room {
+			break
+		}
+		if i > 0 {
+			keys += paint(hotkeySep, appColorSubtle, bg, false)
+		}
+		keys += renderHotkeyChip(h)
+		w += cw
+	}
 
-	// A top border visually separates this bar from the hotkey bar directly
-	// above it; BorderBackground must be set explicitly (it's a separate
-	// property from Background, see renderSummaryCards in reports.go for the
-	// same rule) or the border row shows the terminal's default background.
-	// Padding is asymmetric (top=0, bottom=1): the border row itself already
-	// reads as visual space above the content, so a symmetric Padding(1, pad)
-	// stacked on top of it made the gap above content look taller than the
-	// gap below. Dropping the top padding balances the two, and slims the bar
-	// by one row.
-	return lipgloss.NewStyle().
-		Background(appColorBgAlt).
-		Foreground(appColorDim).
-		Width(m.width).
-		// Border(lipgloss.NormalBorder(), true, false, false, false).
-		// BorderForeground(appColorSubtle).
-		// BorderBackground(appColorBgAlt).
-		Padding(1, pad).
-		Render(line)
+	margin := paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false)
+	gap := max(0, inner-w-lipgloss.Width(msg))
+	line := margin + keys + paint(strings.Repeat(" ", gap), appColorText, bg, false) + msg + margin
+	ruleLine := paint(strings.Repeat("─", m.width), appColorBorder, bg, false)
+	return ruleLine + "\n" + lipgloss.NewStyle().MaxWidth(m.width).Render(line)
 }
 
+// truncateStr cuts s to at most max terminal cells, ending in "…" when it
+// cuts. Like views' truncate, it counts display width, not runes.
 func truncateStr(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= max {
+	if ansi.StringWidth(s) <= max {
 		return s
 	}
-	return string(runes[:max-1]) + "…"
+	if max == 1 {
+		return ansi.Truncate(s, 1, "")
+	}
+	return ansi.Truncate(s, max, "…")
 }
 
 // renderBody renders the centered content column.
@@ -650,7 +563,7 @@ func (m AppModel) renderBody() string {
 		Height(ch).
 		MaxHeight(ch).
 		Background(appColorBg).
-		Padding(1, 3).
+		Padding(1, theme.Margin).
 		Render(view)
 
 	// Skip gutters only when the column truly fills the whole row (m.width
