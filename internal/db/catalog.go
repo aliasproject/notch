@@ -17,6 +17,9 @@ var (
 	// ErrHasEntries: the delete would take tracked entries with it, and
 	// the caller didn't allow that.
 	ErrHasEntries = errors.New("deleting it would also delete its tracked entries")
+	// ErrRunningStartedLater: a timer can't start before the one running,
+	// which stops when the new one starts.
+	ErrRunningStartedLater = errors.New("the running timer started after that time; stop it or pick a later start")
 )
 
 // isUniqueViolation reports whether err is SQLite refusing a duplicate

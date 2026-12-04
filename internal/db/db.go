@@ -277,6 +277,54 @@ func (d *DB) StopEntry(id int64) error {
 	return err
 }
 
+// AddEntry inserts an entry that started at start, with notes. With a nil
+// end it's a running timer: any running entry stops at start, in the same
+// transaction, so no time is counted twice and two AddEntry calls at
+// once can't leave two running. (The TUI still stops and starts in two
+// steps; it moves to AddEntry with its redesign, ALI-2616.) A start before the running
+// entry's own start is ErrRunningStartedLater.
+func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end *time.Time) (*model.Entry, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	startTime := start.UTC().Format("2006-01-02 15:04:05")
+	var endTime interface{}
+	if end != nil {
+		endTime = end.UTC().Format("2006-01-02 15:04:05")
+	} else {
+		// The write comes first, so the transaction takes the write lock
+		// before it reads: a deferred transaction that read first would
+		// fail at once if another process wrote in between.
+		if _, err := tx.Exec(`UPDATE entries SET end_time=? WHERE end_time IS NULL AND start_time <= ?`,
+			startTime, startTime); err != nil {
+			return nil, err
+		}
+		var later int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM entries WHERE end_time IS NULL`).Scan(&later); err != nil {
+			return nil, err
+		}
+		if later > 0 { // started after the new start; the deferred Rollback undoes the stop
+			return nil, ErrRunningStartedLater
+		}
+	}
+	res, err := tx.Exec(
+		`INSERT INTO entries (project_id, task, start_time, end_time, notes) VALUES (?, ?, ?, ?, ?)`,
+		projectID, task, startTime, endTime, notes)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &model.Entry{ID: id, ProjectID: projectID, Task: task, Notes: notes, StartTime: start, EndTime: end}, nil
+}
+
 func (d *DB) StopAllRunning() error {
 	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	_, err := d.sql.Exec(`UPDATE entries SET end_time=? WHERE end_time IS NULL`, now)
