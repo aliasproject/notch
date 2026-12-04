@@ -347,6 +347,16 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		{"tui-modal-min-width", "ModalMinWidth"},
 		{"tui-strip-min", "StripMin"},
 		{"tui-field-width", "FieldWidth"},
+		{"tui-card-gap", "CardGap"},
+		{"tui-bar-width", "BarWidth"},
+		{"tui-bar-gap", "BarGap"},
+		{"tui-bar-rows", "BarRows"},
+		{"tui-bar-rows-compact", "BarRowsCompact"},
+		{"tui-report-col-hours", "ReportColHours"},
+		{"tui-report-col-count", "ReportColCount"},
+		{"tui-report-col-earned", "ReportColEarned"},
+		{"tui-report-trail", "ReportTrail"},
+		{"tui-report-indent", "ReportIndent"},
 	} {
 		v, err := integer(t.Spacing, c.token)
 		if err != nil {

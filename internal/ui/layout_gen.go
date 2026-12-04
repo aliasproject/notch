@@ -14,7 +14,8 @@ const ChromeRows = 4
 // MinWidth (tui-min-width). TUI: the narrowest terminal notch draws, in
 // cells, measured from the views: the widest fixed line is the Projects tab's
 // at 57 cells, 61 with the two margins; the compact Timers range chips need
-// 48. Narrower terminals get a centred "Terminal too small" message.
+// 48, and the Reports range chips 58. Narrower terminals get a centred
+// "Terminal too small" message.
 const MinWidth = 64
 
 // MinHeight (tui-min-height). TUI: the shortest terminal notch draws, in

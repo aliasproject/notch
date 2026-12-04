@@ -1,10 +1,8 @@
 // Package report builds notch's time and money report for a date range:
 // the totals, hours by day, and rows by client and project that the
 // redesigned TUI Reports tab and the bar panel show, and the per-entry CSV
-// both export. "notch report" prints it. The TUI's Reports tab (ALI-2618)
-// and the panel (ALI-2622) are to switch to this package; until then the
-// TUI's tab still uses db.ReportByProject, which reads start dates in UTC,
-// so near midnight the two can put an entry on different days.
+// both export. "notch report" prints it, and the TUI's Reports tab
+// (ALI-2618) draws from it; the panel (ALI-2622) is to switch to it too.
 package report
 
 import (

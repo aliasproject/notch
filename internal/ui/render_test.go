@@ -118,3 +118,58 @@ func TestRenderSample(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderReportsSample checks the Reports tab fills the terminal
+// exactly at the board's two sizes, with the custom range modal open too,
+// and writes plain-text renders to $NOTCH_RENDER_DIR, when set.
+func TestRenderReportsSample(t *testing.T) {
+	for _, size := range [][2]int{{140, 40}, {90, 32}} {
+		w, h := size[0], size[1]
+		m := sampleApp(t, w, h)
+		u, cmd := m.Update(runeKey('4'))
+		m = u.(AppModel)
+		u, _ = m.Update(cmd())
+		m = u.(AppModel)
+		u, cmd = m.Update(runeKey('w'))
+		m = u.(AppModel)
+		u, _ = m.Update(cmd())
+		m = u.(AppModel)
+		for _, state := range []string{"report", "custom"} {
+			if state == "custom" {
+				u, _ = m.Update(runeKey('f'))
+				m = u.(AppModel)
+				if !m.activeViewBusy() {
+					t.Fatalf("%d×%d: the custom range modal should capture keys", w, h)
+				}
+				// q types in it rather than quitting.
+				if _, cmd := m.Update(runeKey('q')); cmd != nil {
+					if _, quit := cmd().(tea.QuitMsg); quit {
+						t.Errorf("%d×%d: q quit from the custom range modal", w, h)
+					}
+				}
+			}
+			out := m.View()
+			lines := strings.Split(out, "\n")
+			if len(lines) != h {
+				t.Errorf("%d×%d %s: %d lines, want %d", w, h, state, len(lines), h)
+			}
+			for i, l := range lines {
+				if lw := lipgloss.Width(l); lw != w {
+					t.Errorf("%d×%d %s: line %d is %d wide: %q", w, h, state, i, lw, plainText(l))
+				}
+			}
+			plain := plainText(out)
+			for _, want := range []string{"BY DAY", "BY CLIENT AND PROJECT", "HOURS", "UNBILLED"} {
+				if state == "report" && !strings.Contains(plain, want) {
+					t.Errorf("%d×%d: missing %q:\n%s", w, h, want, plain)
+				}
+			}
+			if dir := os.Getenv("NOTCH_RENDER_DIR"); dir != "" {
+				name := filepath.Join(dir, fmt.Sprintf("ali-2618-%s-%dx%d.txt", state, w, h))
+				if err := os.WriteFile(name, []byte(plain+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+}
