@@ -184,3 +184,20 @@ func TestSummary_JSONMoney(t *testing.T) {
 		t.Errorf("summary = %+v, want %+v", got, want)
 	}
 }
+
+// Moving an entry to another client's project: -json shows the new
+// project, client, rate and earnings, not the ones it was loaded with.
+func TestEdit_JSONAfterMoveShowsNewProject(t *testing.T) {
+	path := seedRange(t)
+	stdout, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--client-name", "Globex", "--project-name", "API", "-json")
+	if !ok {
+		t.Fatalf("edit: %s", stderr)
+	}
+	var e entryOutput
+	if err := json.Unmarshal([]byte(stdout), &e); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if e.ProjectID != 2 || e.ProjectName != "API" || e.ClientName != "Globex" || e.HourlyRate != 120 || e.Earned != 120 {
+		t.Errorf("-json = %+v, want project 2 API, Globex, 120/h, earned 120 (1h)", e)
+	}
+}

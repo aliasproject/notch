@@ -475,7 +475,9 @@ func runEntries(args []string) {
 		line := fmt.Sprintf("%d\t%s–%s\t%s", e.ID, e.StartTime.Local().Format("2006-01-02 15:04"), end, formatSeconds(int64(e.Duration()/time.Second)))
 		if !byTask {
 			o := toEntryOutput(e)
-			line += fmt.Sprintf("\t%s › %s\t%s", o.ClientName, o.ProjectName, e.Task)
+			// One line per entry: a tab or newline in a name would split it.
+			flat := strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
+			line += fmt.Sprintf("\t%s › %s\t%s", flat.Replace(o.ClientName), flat.Replace(o.ProjectName), flat.Replace(e.Task))
 		}
 		fmt.Println(line)
 	}
@@ -822,6 +824,20 @@ func runEdit(args []string) {
 		os.Exit(1)
 	}
 	if *jsonOut {
+		// Re-read it: a new --client-name/--project-name changed
+		// ProjectID, but target.Project still holds the old project,
+		// client and rate.
+		all, err := database.ListEntries(target.ProjectID, "", "", true)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error reading the entry back: %v\n", err)
+			os.Exit(1)
+		}
+		for _, e := range all {
+			if e.ID == target.ID {
+				target = e
+				break
+			}
+		}
 		printJSON(toEntryOutput(target))
 	}
 }
@@ -857,11 +873,14 @@ func toEntryOutput(e *model.Entry) entryOutput {
 	return o
 }
 
-// printJSON prints v, a flat output struct or a slice of them, as one line.
+// printJSON prints v, an output struct or a slice of them, as one line.
+// Marshal fails only on a non-finite number (a client rate so large the
+// earnings overflow), which exits with an error rather than a panic.
 func printJSON(v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		panic(err) // output structs are strings/ints/bools -- cannot fail
+		fmt.Fprintf(os.Stderr, "error encoding JSON: %v\n", err)
+		os.Exit(1)
 	}
 	fmt.Println(string(b))
 }

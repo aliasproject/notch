@@ -15,10 +15,13 @@ import (
 // and to Monday's for the week, if the entry started before them.
 //
 // The money fields are in the clients' currency at their current hourly
-// rates, rounded to cents, and count finished entries only too. EarnedToday
-// and EarnedWeek are clipped like the seconds. Unbilled is every finished
-// entry not yet invoiced, and Outstanding every one invoiced but not paid,
-// whenever they were tracked.
+// rates, and count finished entries only too. Each is summed unrounded and
+// rounded to cents once, like the TUI's totals, so it can differ by a cent
+// from adding up each entry's rounded "earned". EarnedToday and EarnedWeek
+// are clipped like the seconds. Unbilled is every finished entry not yet
+// invoiced, and Outstanding every one invoiced but not paid, whenever they
+// were tracked. (The TUI's Reports card "Outstanding" is everything not yet
+// paid: Unbilled plus Outstanding here.)
 type Summary struct {
 	TodaySeconds int64   `json:"todaySeconds"`
 	WeekSeconds  int64   `json:"weekSeconds"`
@@ -70,6 +73,9 @@ func Summarize(week, all []*model.Entry, now time.Time) Summary {
 			continue
 		}
 		switch {
+		case e.Paid:
+			// Paid, including an entry an older version stored as paid
+			// but not invoiced: neither unbilled nor outstanding.
 		case !e.Invoiced:
 			unbilled += e.Earnings(HourlyRate(e))
 		case !e.Paid:

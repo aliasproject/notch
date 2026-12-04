@@ -77,6 +77,7 @@ func TestSummarize_Money(t *testing.T) {
 	all := append([]*model.Entry{
 		entry(globex, at(1, 9, 0), at(1, 9, 20), false, false),           // earlier month, 20m at 120: unbilled
 		entry(&model.Project{}, at(2, 9, 0), at(2, 10, 0), false, false), // no client loaded: 0
+		entry(acme, at(3, 9, 0), at(3, 11, 0), false, true),              // legacy paid, not invoiced: neither total
 	}, week...)
 
 	got := Summarize(week, all, now)
