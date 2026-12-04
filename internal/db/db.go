@@ -249,6 +249,39 @@ func (d *DB) StopEntry(id int64) error {
 	return err
 }
 
+// AddEntry inserts an entry that started at start, with notes. With a nil
+// end it's a running timer, and every other running entry stops now, in
+// the same transaction: two processes starting timers at once can't leave
+// two running.
+func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end *time.Time) (*model.Entry, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var endTime interface{}
+	if end != nil {
+		endTime = end.UTC().Format("2006-01-02 15:04:05")
+	} else if _, err := tx.Exec(`UPDATE entries SET end_time=? WHERE end_time IS NULL`,
+		time.Now().UTC().Format("2006-01-02 15:04:05")); err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(
+		`INSERT INTO entries (project_id, task, start_time, end_time, notes) VALUES (?, ?, ?, ?, ?)`,
+		projectID, task, start.UTC().Format("2006-01-02 15:04:05"), endTime, notes)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &model.Entry{ID: id, ProjectID: projectID, Task: task, Notes: notes, StartTime: start, EndTime: end}, nil
+}
+
 func (d *DB) StopAllRunning() error {
 	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	_, err := d.sql.Exec(`UPDATE entries SET end_time=? WHERE end_time IS NULL`, now)

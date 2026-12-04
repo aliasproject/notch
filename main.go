@@ -17,6 +17,7 @@ import (
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/quickadd"
 	"github.com/aliasproject/notch/internal/status"
 	"github.com/aliasproject/notch/internal/ui"
 	"github.com/aliasproject/notch/internal/update"
@@ -392,26 +393,48 @@ func runEntries(args []string) {
 // ..." (a quick-add with no client/project decided yet) always has
 // somewhere valid to go, rather than erroring.
 //
-// --notes is deliberately CLI-only, not a TUI parity feature: the TUI's own
-// "new timer" form has a Notes field, but submitForm's new-entry branch
-// never applies it (StartEntry has no notes param, and unlike the edit
-// branch, nothing follows up with UpdateEntry) -- typed notes are silently
-// dropped there today. Here they're actually persisted, via UpdateEntry
-// right after StartEntry, since there's no reason to reproduce that gap.
+// A task ending in "@client" or "@client/project" is placed there (see
+// internal/quickadd), unless --project, --client-name or --project-name
+// is given: then the task is taken as typed, so a caller that already
+// knows the project never has a "@name" in a task read as a placement.
+//
+// --start logs time after the fact: alone, it starts a timer that began
+// then; with --end, it records a finished entry and leaves any running
+// timer alone. Both take edit's formats and rules: neither in the
+// future, the end not before the start. They're checked before anything
+// is written, so a bad time creates no client or project either.
+//
+// --notes is saved with the entry. (The TUI's new-timer form drops typed
+// notes for a brand-new entry; that's a TUI gap, not copied here.)
 func runStart(args []string) {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
 	projectID := fs.Int64("project", 0, "existing project ID to start a timer on (see 'notch projects')")
 	clientName := fs.String("client-name", "", "client name -- resolved to an existing client or created (case-insensitive match)")
 	projectName := fs.String("project-name", "", "project name -- resolved to an existing project or created (case-insensitive match, scoped to the client)")
-	task := fs.String("task", "", "task description")
+	task := fs.String("task", "", "task description; end it with @client or @client/project to place it")
 	notes := fs.String("notes", "", "optional notes")
+	startAt := fs.String("start", "", "when the time began: RFC3339 or local \"YYYY-MM-DD HH:MM\" (default now)")
+	endAt := fs.String("end", "", "with --start, when it ended: records a finished entry instead of starting a timer")
 	fs.Parse(args)
+	rejectArgs(fs)
+	given := givenFlags(fs)
+
+	start, end, err := startTimes(*startAt, *endAt, given["start"], given["end"], time.Now())
+	if err != nil {
+		exitf("error: %v", err)
+	}
+
+	taskText := *task
+	if !given["project"] && !given["client-name"] && !given["project-name"] {
+		if q := quickadd.Parse(*task); q.Placed() {
+			taskText, *clientName, *projectName = q.Task, q.Client, q.Project
+		}
+	}
 
 	database := openDBOrExit()
 	defer database.Close()
 
 	var resolvedProjectID int64
-	var err error
 	if *projectID <= 0 && *clientName == "" && *projectName == "" {
 		resolvedProjectID, err = database.EnsureUncategorizedProject()
 		if err != nil {
@@ -430,22 +453,41 @@ func runStart(args []string) {
 		os.Exit(1)
 	}
 
-	if err := database.StopAllRunning(); err != nil {
-		fmt.Fprintf(os.Stderr, "error stopping running entry: %v\n", err)
-		os.Exit(1)
-	}
-	entry, err := database.StartEntry(resolvedProjectID, *task)
-	if err != nil {
+	// A running timer stops any other in the same write (see AddEntry).
+	if _, err := database.AddEntry(resolvedProjectID, taskText, *notes, start, end); err != nil {
 		fmt.Fprintf(os.Stderr, "error starting entry: %v\n", err)
 		os.Exit(1)
 	}
-	if *notes != "" {
-		entry.Notes = *notes
-		if err := database.UpdateEntry(entry); err != nil {
-			fmt.Fprintf(os.Stderr, "error saving notes: %v\n", err)
-			os.Exit(1)
-		}
+}
+
+// startTimes reads start's --start and --end against now, with edit's
+// rules. Without --start, the entry starts now and runs.
+func startTimes(startAt, endAt string, hasStart, hasEnd bool, now time.Time) (time.Time, *time.Time, error) {
+	if hasEnd && !hasStart {
+		return time.Time{}, nil, fmt.Errorf("--end needs --start")
 	}
+	if !hasStart {
+		return now, nil, nil
+	}
+	start, err := model.ParseEditTime(startAt)
+	if err != nil {
+		return time.Time{}, nil, fmt.Errorf("--start: %v", err)
+	}
+	var end *time.Time
+	if hasEnd {
+		t, err := model.ParseEditTime(endAt)
+		if err != nil {
+			return time.Time{}, nil, fmt.Errorf("--end: %v", err)
+		}
+		end = &t
+	}
+	if start.After(now) || (end != nil && end.After(now)) {
+		return time.Time{}, nil, fmt.Errorf("times can't be in the future")
+	}
+	if end != nil && end.Before(start) {
+		return time.Time{}, nil, fmt.Errorf("end time must not be before the start time")
+	}
+	return start, end, nil
 }
 
 // runStop stops any currently-running entry. A no-op (not an error) if
