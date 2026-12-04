@@ -6,6 +6,7 @@ import (
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/theme"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -31,7 +32,7 @@ const (
 // listColWidths returns the PROJECT and CLIENT column widths so the list
 // spans the full available content width.
 func (m ProjectsModel) listColWidths() (nameCol, clientCol int) {
-	avail := usableWidth(m.width) - 2
+	avail := usableWidth(m.width) - theme.Gutter
 	clientCol = avail / 3
 	if clientCol < 18 {
 		clientCol = 18

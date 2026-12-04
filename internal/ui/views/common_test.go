@@ -361,3 +361,13 @@ func TestButtonStyles_BackgroundNeverMatchesPageBackground(t *testing.T) {
 		}
 	}
 }
+
+// The report columns reserve theme.Gutter columns for the row cursor, so
+// RowPrefix must render exactly that wide in both states.
+func TestRowPrefix_WidthMatchesGutterToken(t *testing.T) {
+	for _, sel := range []bool{false, true} {
+		if w := lipgloss.Width(RowPrefix(sel)); w != theme.Gutter {
+			t.Errorf("RowPrefix(%v) is %d columns, want theme.Gutter (%d)", sel, w, theme.Gutter)
+		}
+	}
+}
