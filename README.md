@@ -278,6 +278,8 @@ Clients are created and managed on the Clients tab (press **3**).
 Deleting a client cascades to all its projects and time entries.  
 Deleting a project cascades to all its time entries.
 
+The TUI, the CLI, `notch watch` and the bar panel can all have the database open at once. SQLite lets one of them write at a time, so a write waits up to 5 seconds for another to finish rather than failing with `database is locked`.
+
 ---
 
 ## Reports
