@@ -219,7 +219,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tickCount++
 		if m.tickCount >= tickFallbackTicks {
 			m.tickCount = 0
-			cmds = append(cmds, m.timers.Init())
+			cmds = append(cmds, m.timers.Init(), m.clients.Init(), m.reports.Init())
 		}
 		if theme.CheckReload() {
 			refreshAppTheme()
@@ -243,10 +243,10 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// own unconditional theme-reload check): the other two tabs
 		// simply have no case for timerEntriesMsg and ignore it.
 		cmds = append(cmds, m.timers.Init())
-		// The Clients tab's totals come from the entries too.
-		if m.activeTab == TabClients {
-			cmds = append(cmds, m.clients.Init())
-		}
+		// The Clients tab's totals and the Reports tab's report come from
+		// the entries too, so a stopped timer or a CLI edit shows there,
+		// and Reports' e exports what's in the database now.
+		cmds = append(cmds, m.clients.Init(), m.reports.Init())
 
 	case themeWatchMsg:
 		cmds = append(cmds, watchThemeCmd())

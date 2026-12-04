@@ -33,8 +33,9 @@ func keyGroups() []keyGroup {
 			{"d", "delete"}, {"→ enter", "projects"}, {"← esc", "back to clients"},
 		}},
 		{"Reports", []Hotkey{
-			{"enter", "show entries"}, {"e", "edit entry"}, {"f", "custom range"},
-			{"t w m", "day, week, month"}, {"y a", "year, all time"},
+			{"t w m y a", "today … all time"}, {"f", "custom range"},
+			{"e", "export CSV"},
+			{"enter", "show entries"}, {"e", "edit, in entries"},
 		}},
 		{"Forms", []Hotkey{
 			{"tab", "next field"}, {"shift+tab", "previous field"}, {"↑ ↓", "suggestions"},

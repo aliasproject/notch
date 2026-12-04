@@ -199,6 +199,56 @@ const StripMin = 8
 // opens; the modal sets it to its strip's width each time it draws.
 const FieldWidth = 44
 
+// CardGap (tui-card-gap). TUI: blank columns between the Reports tab's four
+// stat cards (hours, earned, outstanding, unbilled), which share the rest of
+// the width.
+const CardGap = 2
+
+// BarWidth (tui-bar-width). TUI: a Reports hours bar's width, in cells.
+// Crowded ranges get narrower bars, never narrower than their labels.
+const BarWidth = 5
+
+// BarGap (tui-bar-gap). TUI: blank columns between Reports hours bars;
+// crowded ranges close it to one.
+const BarGap = 4
+
+// BarRows (tui-bar-rows). TUI: the Reports hours bars' height in the wide
+// layout, in rows of eighth blocks.
+const BarRows = 5
+
+// BarRowsCompact (tui-bar-rows-compact). TUI: the Reports hours bars' height
+// in the compact layout (under tui-wide columns, or short terminals), so the
+// client table keeps its rows.
+const BarRowsCompact = 3
+
+// ReportColHours (tui-report-col-hours). TUI: the Reports table's HOURS
+// column, right-aligned, room for 1000:00:00 and a gap.
+const ReportColHours = 10
+
+// ReportColCount (tui-report-col-count). TUI: the Reports table's INVOICED
+// and PAID columns, each right-aligned.
+const ReportColCount = 10
+
+// ReportColEarned (tui-report-col-earned). TUI: the Reports table's EARNED
+// column, right-aligned, room for $100,000.00 and a gap.
+const ReportColEarned = 13
+
+// ReportTrail (tui-report-trail). TUI: blank columns after the Reports
+// table's EARNED column.
+const ReportTrail = 2
+
+// ReportIndent (tui-report-indent). TUI: how far a project's name sits in
+// from its client's in the Reports table.
+const ReportIndent = 2
+
+// CardPad (tui-card-pad). TUI: blank columns inside a Reports stat card's
+// border, on each side of its text.
+const CardPad = 1
+
+// ReportMinRows (tui-report-min-rows). TUI: the fewest client and project
+// rows the Reports table keeps; the hours bars go before it gets fewer.
+const ReportMinRows = 3
+
 // ClientNameMin (tui-client-name-min). TUI: the narrowest the Clients list's
 // CLIENT column gets in the master-detail layout; the projects pane gives up
 // width before it goes below this.

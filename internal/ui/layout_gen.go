@@ -14,8 +14,8 @@ const ChromeRows = 4
 // MinWidth (tui-min-width). TUI: the narrowest terminal notch draws, in
 // cells, measured from the views: the Clients list's fixed columns and gutter
 // take 47 cells, leaving its CLIENT column 13 at this width; the compact
-// Timers range chips need 48. Narrower terminals get a centred "Terminal too
-// small" message.
+// Timers range chips need 48, and the Reports range chips 58. Narrower
+// terminals get a centred "Terminal too small" message.
 const MinWidth = 64
 
 // MinHeight (tui-min-height). TUI: the shortest terminal notch draws, in

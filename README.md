@@ -12,7 +12,7 @@ Track time entries, manage clients and projects, set billing rates, mark work as
 - **Clients & Projects** — full CRUD on one tab: the clients with this month's hours, earnings and unbilled, and the selected client's projects beside them
 - **Billing rates** — set an hourly rate per client; earnings calculated automatically
 - **Invoice & payment tracking** — mark entries as invoiced and/or paid
-- **Reports** — aggregated hours, earnings, invoice status by project/client with quick date presets
+- **Reports** — hours, earned, outstanding and unbilled for any range, hours by day, each client with its projects, and CSV export
 - **Pure Go** — no CGo, no C compiler needed; cross-compiles trivially
 - **Single binary** — one file, zero runtime dependencies
 
@@ -127,7 +127,7 @@ notch delete --project <id> --task "t"       # delete every entry of one task, t
 
 In `clients -json` and `projects -json`, `monthSeconds` and `monthEarned` are this calendar month's finished time and its value at the client's current rate, clipped to the 1st at local midnight like `summary`'s totals; `unbilled` is every finished entry not yet invoiced, from any date, the same as `summary`'s. All three leave out the running timer, and a client's are its projects' added up, rounded to cents once. `--rate` takes a plain number from 0 to 1,000,000 (`85`, `92.50`; not `$85`). Client names are unique, and so are project names within a client: a clash is an error, not a merge. Names can't be empty or contain tabs or line breaks. `delete` refuses, saying how many entries would go (and whether the running timer is one of them), when a client or project has tracked entries, unless you pass `--yes`; with none it deletes straight away, a client's empty projects included. `-json` on `add` and `edit` prints the result in the list's shape; on `delete`, `{"id":1,"projects":2,"entries":14}`.
 
-`report` covers the entries that started on the range's local dates, like `entries --from/--to`, so a timer that runs past midnight counts on its start day; it leaves out the running timer until it stops. `--range` presets end today (`week` starts on Monday); `all`, or leaving out `--from` or `--to`, opens that side. `-json`'s `outstanding` is the range's invoiced-but-unpaid earnings and `unbilled` its not-yet-invoiced ones (unlike `summary`'s, which cover every date), and `averageRate` is `earned` over the hours. `days` lists every date of the range, 0 for a day with no time; an open side starts or ends at the first or last entry instead, and a span longer than a year lists only the dates from the first entry to the last. Times are in seconds, like the other commands' JSON. The TUI's Reports tab doesn't use this code yet (ALI-2618): it reads start dates in UTC, so near midnight it can put an entry on a different day than `report` does. Money is at each client's current rate, rounded to cents once per row, so a client's `earned` can differ by a cent from adding up its projects'. In `--csv`, `start` and `end` are local date and time (an entry can end the next day), `hours` is rounded to two places, and a cell that a spreadsheet would read as a formula (starting, after any spaces, with `=`, `+`, `-`, `@`, a tab or a carriage return) gets a leading apostrophe, which stays in the text if you import the file elsewhere.
+`report` covers the entries that started on the range's local dates, like `entries --from/--to`, so a timer that runs past midnight counts on its start day; it leaves out the running timer until it stops. `--range` presets end today (`week` starts on Monday); `all`, or leaving out `--from` or `--to`, opens that side. `-json`'s `outstanding` is the range's invoiced-but-unpaid earnings and `unbilled` its not-yet-invoiced ones (unlike `summary`'s, which cover every date), and `averageRate` is `earned` over the hours. `days` lists every date of the range, 0 for a day with no time; an open side starts or ends at the first or last entry instead, and a span longer than a year lists only the dates from the first entry to the last. Times are in seconds, like the other commands' JSON. The TUI's Reports tab uses the same code, so for the same range its cards, bars and table show the numbers `report -json` prints. Money is at each client's current rate, rounded to cents once per row, so a client's `earned` can differ by a cent from adding up its projects'. In `--csv`, `start` and `end` are local date and time (an entry can end the next day), `hours` is rounded to two places, and a cell that a spreadsheet would read as a formula (starting, after any spaces, with `=`, `+`, `-`, `@`, a tab or a carriage return) gets a leading apostrophe, which stays in the text if you import the file elsewhere.
 
 Without `--task`, `entries` lists every entry whose local start date falls in `--from`…`--to` (either side optional; neither means all time), like the TUI's Timers list, so a late-night timer counts on the day it started; `--query` keeps tasks containing the text, ignoring case. `earned` is the entry's time at its client's current hourly rate, rounded to cents, and counts the running entry's time so far, which `summary`'s totals leave out (add it yourself, as with the seconds). `summary` counts finished entries only, clipped to local day and week boundaries, so a status bar can add the running entry's elapsed time itself and tick locally (clipping it to local midnight and to Monday if it started before them). Its `earnedToday` and `earnedWeek` are clipped the same way; `unbilled` is every finished entry not yet invoiced and `outstanding` every one invoiced but not paid, from any date (the TUI's Reports card "Outstanding" is both together). Totals are rounded to cents once, so show these rather than adding up each entry's `earned`, which can differ by a cent. The plain-text `summary` is unchanged. `edit --start/--end` take RFC3339 or local `YYYY-MM-DD HH:MM`, with the same rules as the TUI's edit form (the end can't be before the start), and neither can be in the future; `--notes ""` clears notes. A whole-task `edit` renames and/or moves the task, merging it into an existing one if the result matches. `--invoiced` and `--paid` take `=true` or `=false` (write the `=`: `--invoiced false` is rejected) and follow the TUI's rules: an entry is paid only once it's invoiced, so `--paid` on an uninvoiced entry fails unless you pass `--invoiced` too; `--invoiced=false` also clears paid; and a running timer can't be invoiced or paid unless the same edit gives it an `--end`. A rejected edit changes nothing, on one entry or a whole task. The one exception is a timer that another process starts in the task mid-edit, which can leave behind a client or project created by `--client-name` or `--project-name`. A whole-task `edit -json` lists every entry of the resulting task, including any it merged into. `delete` doesn't prompt: callers confirm first. Edits and deletes that match nothing exit non-zero.
 
@@ -260,24 +260,24 @@ The clients, each with its rate and this month's hours, earned and unbilled (unb
 
 ### Reports tab
 
-| Key       | Action                   |
-| --------- | ------------------------ |
-| `↑` / `k` | Move cursor up           |
-| `↓` / `j` | Move cursor down         |
-| `f`       | Open date filter         |
-| `t`       | Quick filter: Today      |
-| `w`       | Quick filter: This week  |
-| `m`       | Quick filter: This month |
-| `y`       | Quick filter: This year  |
-| `a`       | Show all time            |
+| Key                         | Action                                                       |
+| --------------------------- | ------------------------------------------------------------ |
+| `↑` / `k`                   | Move cursor up                                               |
+| `↓` / `j`                   | Move cursor down                                             |
+| `t` / `w` / `m` / `y` / `a` | Range: today, this week, this month, this year, all time     |
+| `f`                         | Range: custom dates (opens a form; blank leaves a side open) |
+| `e`                         | Export the range's entries as CSV to your downloads folder   |
+| `enter`                     | Show the entries behind the selected client or project       |
 
-### Reports date filter
+In the entries list, `e` edits the selected entry and `esc` goes back.
 
-| Key                 | Action                          |
-| ------------------- | ------------------------------- |
-| `tab` / `shift+tab` | Switch between From / To fields |
-| `enter`             | Apply filter                    |
-| `esc`               | Cancel                          |
+### Reports custom range
+
+| Key                 | Action                                |
+| ------------------- | ------------------------------------- |
+| `tab` / `shift+tab` | Move between From, To and the buttons |
+| `enter`             | Apply                                 |
+| `esc`               | Cancel                                |
 
 ---
 
@@ -298,20 +298,13 @@ The TUI, the CLI, `notch watch` and the bar panel can all have the database open
 
 ## Reports
 
-The Reports tab groups all time entries by **Client → Project** and shows:
+The Reports tab covers the finished entries that started in the chosen range (this month when it opens), with the same code as `notch report`, so the numbers match `notch report -json` for the same range. The running timer counts once it stops. It shows:
 
-- **Hours** — total tracked hours
-- **Entries** — number of time entries
-- **Invoiced** — how many entries are marked invoiced
-- **Paid** — how many entries are marked paid
-- **Earned** — hours × client hourly rate
+- **Stat cards** — the range's hours and entries, what they earned (and the average rate), what's outstanding (invoiced, not paid) and what's unbilled (not invoiced yet)
+- **By day** — hours as bars, each with its hours written under it; a range with more days than fit shows a bar per week, month or year instead
+- **By client and project** — each client, with its projects under it: hours, how many entries are invoiced and paid, and earned (hours × the client's current rate)
 
-Summary cards at the bottom show totals for the selected period:
-
-- Total Hours
-- Total Earned
-- Outstanding (earned but not fully paid)
-- Uninvoiced entries count
+`e` exports the range's entries as CSV, the same rows as `notch report --csv`, to your downloads folder (`XDG_DOWNLOAD_DIR`, else `~/Downloads`, else your home folder, skipping one it can't write to). Only you can read the file, since it holds earnings and notes. It is named for the range, such as `notch-2026-11-30-to-2026-12-03.csv`; if that name is taken, the export gets ` (2)`, ` (3)` and so on, so it never overwrites a file. The status line shows where it went.
 
 ---
 
@@ -346,7 +339,10 @@ notch/
             ├── timers_view.go # Timers list screen: hero, range chips, day groups, detail pane
             ├── clients.go     # Clients tab — clients with their totals beside the selected client's projects
             ├── projects.go    # Project form and delete confirm, opened from the Clients tab
-            └── reports.go     # Reports tab — date-filtered summary + cards
+            ├── reports.go     # Reports tab — ranges, custom range form, entries behind a row
+            ├── reports_view.go # Reports screen: range chips, stat cards, hours bars, client table
+            ├── reports_export.go # Reports CSV export to the downloads folder
+            └── money.go       # Fitting amounts to a column without cutting them
 ```
 
 ---
