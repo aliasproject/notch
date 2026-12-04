@@ -376,10 +376,9 @@ func runEntries(args []string) {
 	}
 }
 
-// runStart stops any currently-running entry and starts a new one, matching
-// the TUI's own start semantics (see internal/ui/views/timers.go's
-// submitForm/startCmd: StopAllRunning then StartEntry) so the CLI and TUI
-// never disagree about "only one timer runs at a time."
+// runStart stops any running entry and starts a new one, so, as in the TUI,
+// only one timer runs at a time (here the stop and the start are one
+// transaction, in db.AddEntry).
 //
 // The project can be given either as an existing --project <id>, or by
 // name via --client-name/--project-name -- the latter resolves to an
@@ -400,8 +399,8 @@ func runEntries(args []string) {
 //
 // --start logs time after the fact: alone, it starts a timer that began
 // then, and the running timer stops at that time (so none is counted
-// twice; a start before the running timer's is refused); with --end, it records a finished entry and leaves any running
-// timer alone. Both take edit's formats and rules: neither in the
+// twice; a start before the running timer's is refused); with --end, it
+// records a finished entry and leaves any running timer alone. Both take edit's formats and rules: neither in the
 // future, the end not before the start. They're checked before anything
 // is written, so a bad time creates no client or project either.
 //
@@ -443,7 +442,7 @@ func runStart(args []string) {
 			exitf("error reading the running timer: %v", err)
 		}
 		if running != nil && running.StartTime.After(start) {
-			exitf("error: --start: %v", db.ErrRunningStartedLater)
+			startErr(given["start"])
 		}
 	}
 
@@ -468,11 +467,20 @@ func runStart(args []string) {
 
 	// A running timer stops any other in the same write (see AddEntry).
 	if _, err := database.AddEntry(resolvedProjectID, taskText, *notes, start, end); errors.Is(err, db.ErrRunningStartedLater) {
-		exitf("error: --start: %v", err)
+		startErr(given["start"])
 	} else if err != nil {
 		fmt.Fprintf(os.Stderr, "error starting entry: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// startErr exits for a start before the running timer's own. Without
+// --start that's only possible if the clock went back.
+func startErr(hasStart bool) {
+	if hasStart {
+		exitf("error: --start: %v", db.ErrRunningStartedLater)
+	}
+	exitf("error: the running timer started after now (has the clock changed?); stop it first")
 }
 
 // startTimes reads start's --start and --end against now, with edit's

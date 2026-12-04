@@ -265,16 +265,19 @@ func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end 
 	if end != nil {
 		endTime = end.UTC().Format("2006-01-02 15:04:05")
 	} else {
+		// The write comes first, so the transaction takes the write lock
+		// before it reads: a deferred transaction that read first would
+		// fail at once if another process wrote in between.
+		if _, err := tx.Exec(`UPDATE entries SET end_time=? WHERE end_time IS NULL AND start_time <= ?`,
+			startTime, startTime); err != nil {
+			return nil, err
+		}
 		var later int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM entries WHERE end_time IS NULL AND start_time > ?`,
-			startTime).Scan(&later); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM entries WHERE end_time IS NULL`).Scan(&later); err != nil {
 			return nil, err
 		}
-		if later > 0 {
+		if later > 0 { // started after the new start; the deferred Rollback undoes the stop
 			return nil, ErrRunningStartedLater
-		}
-		if _, err := tx.Exec(`UPDATE entries SET end_time=? WHERE end_time IS NULL`, startTime); err != nil {
-			return nil, err
 		}
 	}
 	res, err := tx.Exec(
