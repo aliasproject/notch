@@ -61,7 +61,7 @@ func (m ClientsModel) IsBusy() bool {
 }
 
 // Help returns the contextual hotkey string for the view's current mode, for
-// display in the app-level hotkey bar (see app.go renderHotkeyBar).
+// display in the app-level hotkey bar (see app.go renderBottomBar).
 func (m ClientsModel) Help() []Hotkey {
 	switch m.mode {
 	case clientModeForm:

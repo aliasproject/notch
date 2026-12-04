@@ -86,19 +86,55 @@ func TestFormatMoney(t *testing.T) {
 }
 
 // Each day's header carries its subtotal: time and money, or "—" when no
-// entry that day has a rate.
-func TestDayHeaders_ShowSubtotals(t *testing.T) {
+// entry that day has a rate. The subtotals line up in two right-aligned
+// columns, "—" included.
+func TestDayHeaders_ShowAlignedSubtotals(t *testing.T) {
 	m := boardTimers(140, 36)
 	got := plain(m.viewListAt(time.Now()))
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`Mon Dec 2 +5:05:00  ·  \$610\.00`),
-		regexp.MustCompile(`Sun Dec 1 +2:10:00  ·  —`),
-		regexp.MustCompile(`Sat Nov 30 +1:00:00  ·  \$95\.00`),
+		regexp.MustCompile(`Mon Dec 2 +5:05:00  ·  \$610\.00 `),
+		regexp.MustCompile(`Sun Dec 1 +2:10:00  · +— `),
+		regexp.MustCompile(`Sat Nov 30 +1:00:00  · +\$95\.00 `),
 		regexp.MustCompile(`7 entries +Total  `),
 	} {
 		if !want.MatchString(got) {
 			t.Errorf("list should match %s, got:\n%s", want, got)
 		}
+	}
+	dot := -1
+	for _, l := range strings.Split(got, "\n") {
+		if !regexp.MustCompile(`^ (Today|Mon Dec 2|Sun Dec 1|Sat Nov 30) `).MatchString(l) {
+			continue
+		}
+		col := len([]rune(l[:strings.Index(l, "·")]))
+		if dot >= 0 && col != dot {
+			t.Errorf("day header %q has its · at column %d, others at %d", l, col, dot)
+		}
+		dot = col
+	}
+	if dot < 0 {
+		t.Fatal("no day headers found")
+	}
+}
+
+// The hero and the list take every running time from the same now, so the
+// hero's Today and today's subtotal can't differ by a second.
+func TestHeroAndDaySubtotal_AgreeOnRunningTime(t *testing.T) {
+	m := boardTimers(140, 36)
+	now := time.Now()
+	for i, e := range m.entries {
+		if e.IsRunning() {
+			r := *e
+			r.StartTime = now.Add(-(83*time.Minute + 46*time.Second + 600*time.Millisecond))
+			m.entries[i] = &r
+		}
+	}
+	m.recomputeFiltered()
+	got := plain(m.viewListAt(now))
+	hero := regexp.MustCompile(`Today +(\d+:\d\d:\d\d)`).FindStringSubmatch(got)
+	day := regexp.MustCompile(`(?m)^ Today +(\d+:\d\d:\d\d)  ·`).FindStringSubmatch(got)
+	if hero == nil || day == nil || hero[1] != day[1] || hero[1] != "1:23:46" {
+		t.Errorf("hero Today %v and the Today subtotal %v should both be 1:23:46:\n%s", hero, day, got)
 	}
 }
 
@@ -234,20 +270,195 @@ func TestHeroTotals(t *testing.T) {
 	}
 }
 
-// On a short terminal the wide layout's detail pane drops its key list
-// before it would run past the bottom.
+// On a short terminal the wide layout's detail pane drops spacing and
+// lesser fields to fit, keeping its borders and every key; with no room at
+// all it isn't drawn.
 func TestDetailPane_FitsShortTerminal(t *testing.T) {
 	tall := boardTimers(140, 36)
-	short := boardTimers(140, 26)
-	if !strings.Contains(plain(tall.viewListAt(time.Now())), "r  resume") {
-		t.Fatal("a tall terminal should show the pane's keys")
+	if got := plain(tall.viewListAt(time.Now())); !strings.Contains(got, "Rate ") || !strings.Contains(got, "r  resume") {
+		t.Fatalf("a tall terminal should show the whole pane:\n%s", got)
 	}
+	short := boardTimers(140, 26)
 	got := plain(short.viewListAt(time.Now()))
 	if n := len(strings.Split(got, "\n")); n > short.innerHeight() {
 		t.Errorf("short terminal: %d lines, more than %d", n, short.innerHeight())
 	}
-	if strings.Contains(got, "r  resume") || !strings.Contains(got, "╰") {
-		t.Errorf("short terminal: the pane should drop its keys and stay closed:\n%s", got)
+	for _, want := range []string{"╭─ Entry", "Logo explorations", "i  mark invoiced", "r  resume", "d  delete"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("short terminal: the pane lost %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Rate ") || strings.Count(got, "╰") != 2 { // the hero's and the pane's
+		t.Errorf("short terminal: the pane should drop Rate and stay closed:\n%s", got)
+	}
+
+	tiny := boardTimers(140, 10)
+	if got := plain(tiny.viewListAt(time.Now())); strings.Contains(got, "╭─ Entry") {
+		t.Errorf("no room for the pane: it should be hidden:\n%s", got)
+	}
+}
+
+func TestFitBox(t *testing.T) {
+	box := []boxRow{{"top", 0}, {"blank", dropSpacing}, {"task", 0}, {"rate", dropRate}, {"key", 0}, {"bottom", 0}}
+	for rows, want := range map[int]string{
+		-3: "", 0: "", 3: "",
+		4: "top|task|key|bottom", 5: "top|task|rate|key|bottom", 6: "top|blank|task|rate|key|bottom", 9: "top|blank|task|rate|key|bottom",
+	} {
+		if got := strings.Join(fitBox(box, rows), "|"); got != want {
+			t.Errorf("fitBox(rows=%d) = %q, want %q", rows, got, want)
+		}
+	}
+}
+
+// At 80×24 (a 20-row body) the compact layout's details still fit: border,
+// task and every key, with lesser rows dropped.
+func TestDetailOverlay_FitsBody(t *testing.T) {
+	m := boardTimers(80, 20)
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	got := plain(m.viewListAt(time.Now()))
+	lines := strings.Split(got, "\n")
+	if len(lines) != m.innerHeight() {
+		t.Errorf("%d lines, want %d", len(lines), m.innerHeight())
+	}
+	// The box's top and bottom corners share a column.
+	top, bottom, col := -1, -1, -1
+	for i, l := range lines {
+		r := []rune(l)
+		if j := strings.Index(l, "╭─ Entry"); j >= 0 && top < 0 {
+			top, col = i, len([]rune(l[:j]))
+		} else if top >= 0 && bottom < 0 && col < len(r) && r[col] == '╰' {
+			bottom = i
+		}
+	}
+	if top < 0 || bottom < 0 {
+		t.Fatalf("the overlay should open and close inside the body:\n%s", got)
+	}
+	var box string
+	for _, l := range lines[top : bottom+1] {
+		box += string([]rune(l)[col:col+theme.DetailWidth]) + "\n"
+	}
+	for _, want := range []string{"Logo explorations", "i  mark invoiced", "p  mark paid", "e  edit", "r  resume", "d  delete"} {
+		if !strings.Contains(box, want) {
+			t.Errorf("overlay lost %q:\n%s", want, box)
+		}
+	}
+}
+
+// Each range chip shows its key, so t w m a f (and y) stay discoverable.
+func TestRangeChips_ShowKeys(t *testing.T) {
+	wide := boardTimers(140, 36)
+	got := plain(wide.renderRangeChips(wide.innerWidth(), time.Now()))
+	for _, want := range []string{"t Today ", "w Week ", "m Month ", "a All ", "f Custom… "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("wide chips %q are missing %q", got, want)
+		}
+	}
+	compact := boardTimers(90, 28)
+	compact, _ = compact.Update(runeKey('y'))
+	got = plain(compact.renderRangeChips(compact.innerWidth(), time.Now()))
+	for _, want := range []string{"t Today ", "y Yesterday ", "w Week ", "a All ", "f … "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("compact chips %q are missing %q", got, want)
+		}
+	}
+}
+
+// A range key scrolls the list back to its top as well as moving the cursor.
+func TestRangeKey_ResetsOffset(t *testing.T) {
+	m := boardTimers(90, 22)
+	for range m.filtered {
+		m, _ = m.Update(runeKey('j'))
+	}
+	if m.offset == 0 {
+		t.Fatal("setup: the list should have scrolled")
+	}
+	for _, k := range []rune{'a', 't', 'w', 'm', 'y'} {
+		m.offset, m.cursor = 5, 3
+		m, _ = m.Update(runeKey(k))
+		if m.offset != 0 || m.cursor != 0 {
+			t.Errorf("%c: offset %d, cursor %d; want 0, 0", k, m.offset, m.cursor)
+		}
+	}
+}
+
+// The compact details close when an edit or delete starts from them.
+func TestDetailOpen_ClearedByEditAndDelete(t *testing.T) {
+	m := boardTimers(90, 28)
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(runeKey('e'))
+	if m.detailOpen {
+		t.Error("e should close the details")
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(runeKey('d'))
+	m, _ = m.Update(runeKey('y'))
+	if m.detailOpen {
+		t.Error("confirming a delete should close the details")
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m = m.CloseDetail(); m.detailOpen {
+		t.Error("CloseDetail should close the details")
+	}
+}
+
+// A reload keeps the cursor on the same entry; after r or space starts a
+// timer, the reload selects the new running entry.
+func TestReload_KeepsSelectionByID(t *testing.T) {
+	m := boardTimers(140, 36) // cursor on "Logo explorations", ID 2
+	c := mkClient(9, "New", 50)
+	newer := mkEntry(99, mkProject(9, "P", c), "Arrived from elsewhere", time.Now().Add(-time.Hour), 5)
+	m, _ = m.Update(timerEntriesMsg(append([]*model.Entry{newer}, m.entries...)))
+	if e := m.selectedEntry(); e == nil || e.ID != 2 {
+		t.Fatalf("after a reload the cursor is on %+v, want entry 2", e)
+	}
+
+	for _, k := range []tea.KeyMsg{runeKey('r'), {Type: tea.KeySpace, Runes: []rune{' '}}} {
+		m := m
+		m, _ = m.Update(k)
+		// The started timer comes back as a new running entry; the old one
+		// is stopped.
+		var reloaded []*model.Entry
+		for _, e := range m.entries {
+			e := *e
+			if e.IsRunning() {
+				end := time.Now()
+				e.EndTime = &end
+			}
+			reloaded = append(reloaded, &e)
+		}
+		started := mkRunningEntry(100, m.selectedEntry().Project, m.selectedEntry().Task, time.Now())
+		m, _ = m.Update(timerEntriesMsg(append([]*model.Entry{started}, reloaded...)))
+		if e := m.selectedEntry(); e == nil || e.ID != 100 {
+			t.Errorf("%q: after the start, the cursor is on %+v, want the new running entry", k.String(), e)
+		}
+	}
+}
+
+// Rows cut long text by display width, not runes, so wide characters
+// can't push a row past its columns.
+func TestRows_WideCharactersStayInColumns(t *testing.T) {
+	for _, w := range []int{140, 90} {
+		m := boardTimers(w, 36)
+		for _, e := range m.entries {
+			e.Task = "日本語のタスク名がとても長い場合 🎉🎉🎉🎉"
+		}
+		m.entries[1].Project.Client.Name = "株式会社サンプルクライアント"
+		for i, l := range strings.Split(m.viewListAt(time.Now()), "\n") {
+			if got := lipgloss.Width(l); got != m.innerWidth() {
+				t.Errorf("%d cols, line %d is %d wide, want %d: %q", w, i, got, m.innerWidth(), plain(l))
+			}
+		}
+	}
+}
+
+func TestHeroRows_FromTokens(t *testing.T) {
+	m := boardTimers(140, 36)
+	if got := len(m.heroWide(m.innerWidth(), time.Now())); got != theme.HeroRows {
+		t.Errorf("wide hero is %d rows, want %d", got, theme.HeroRows)
+	}
+	c := boardTimers(90, 28)
+	if got := len(c.heroCompact(c.innerWidth(), time.Now())); got != theme.HeroRowsCompact {
+		t.Errorf("compact hero is %d rows, want %d", got, theme.HeroRowsCompact)
 	}
 }
 

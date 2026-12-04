@@ -138,6 +138,9 @@ func TestTruncate(t *testing.T) {
 		{"shorter than max", "hi", 10, "hi"},
 		{"truncates with ellipsis", "hello world", 5, "hell…"},
 		{"rune-aware truncation", "héllo world", 3, "hé…"},
+		{"wide characters count two cells", "日本語テキスト", 5, "日本…"},
+		{"emoji count two cells", "🎉🎉🎉", 4, "🎉…"},
+		{"a wide character that doesn't fit", "日本", 1, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

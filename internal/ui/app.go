@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Tab indices
@@ -259,15 +260,19 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			case key.Matches(msg, appKeys.Tab1):
 				m.activeTab = TabTimers
+				m.timers = m.timers.CloseDetail()
 				return m, m.timers.Init()
 			case key.Matches(msg, appKeys.Tab2):
 				m.activeTab = TabProjects
+				m.timers = m.timers.CloseDetail()
 				return m, m.projects.Init()
 			case key.Matches(msg, appKeys.Tab3):
 				m.activeTab = TabClients
+				m.timers = m.timers.CloseDetail()
 				return m, m.clients.Init()
 			case key.Matches(msg, appKeys.Tab4):
 				m.activeTab = TabReports
+				m.timers = m.timers.CloseDetail()
 				return m, m.reports.Init()
 			}
 		}
@@ -336,12 +341,25 @@ func (m AppModel) View() string {
 	if m.width == 0 {
 		return ""
 	}
+	if m.width < MinWidth || m.height < MinHeight {
+		return m.viewTooSmall()
+	}
 
 	return lipgloss.JoinVertical(lipgloss.Left,
 		m.renderTopBar(),
 		m.renderBody(),
 		m.renderBottomBar(),
 	)
+}
+
+// viewTooSmall fills the terminal with a centred note of the size notch
+// needs, instead of a layout that would wrap and overlap below it.
+func (m AppModel) viewTooSmall() string {
+	msg := truncateStr("Terminal too small", m.width) + "\n" +
+		truncateStr(fmt.Sprintf("need at least %d×%d", MinWidth, MinHeight), m.width)
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
+		lipgloss.NewStyle().Foreground(appColorText).Background(appColorBg).Align(lipgloss.Center).Render(msg),
+		lipgloss.WithWhitespaceBackground(appColorBg))
 }
 
 // paint renders s in fg on bg, bold or not. Every fragment of a bar carries
@@ -362,50 +380,88 @@ func tabsStart() int {
 
 func wordmark() string { return theme.GlyphWordmark + " notch" }
 
-// renderTopBar renders the tab bar and the rule under it: the wordmark, the
-// numbered tabs, and the running timer (or idle) on the right; the rule
-// carries a primary underline under the active tab.
-func (m AppModel) renderTopBar() string {
+// tabStrip is the tab bar's left side at one level of compression: 0 is the
+// full wordmark and tab names; 1 keeps only the active tab's name; 2 also
+// shortens the wordmark to its mark. under is the active tab's columns, for
+// the underline in the rule below.
+type tabStrip struct {
+	s                  string
+	width              int
+	underFrom, underTo int
+}
+
+func (m AppModel) tabStrip(level int) tabStrip {
 	bg := appColorBgAlt
-	left := paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false) +
-		paint(wordmark(), appColorHighlight, bg, true) +
-		paint("    ", appColorText, bg, false)
-	var underFrom, underTo int
-	col := tabsStart()
+	mark, gap := wordmark(), "    "
+	if level >= 2 {
+		mark, gap = theme.GlyphWordmark, "  "
+	}
+	st := tabStrip{s: paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false) +
+		paint(mark, appColorHighlight, bg, true) + paint(gap, appColorText, bg, false)}
+	col := theme.Margin + lipgloss.Width(mark) + len(gap)
 	for i := range tabNames {
 		if i > 0 {
-			left += paint("  ", appColorText, bg, false)
+			st.s += paint("  ", appColorText, bg, false)
 			col += 2
 		}
-		label := tabLabel(i)
-		num, name, _ := strings.Cut(strings.TrimSpace(label), " ")
+		num, name, _ := strings.Cut(strings.TrimSpace(tabLabel(i)), " ")
 		nameFg, bold := appColorDim, false
 		if i == m.activeTab {
 			nameFg, bold = appColorText, true
-			underFrom, underTo = col, col+lipgloss.Width(label)
+		} else if level >= 1 {
+			name = ""
 		}
-		left += paint(" ", appColorText, bg, false) + paint(num, appColorSubtle, bg, false) +
-			paint(" ", appColorText, bg, false) + paint(name, nameFg, bg, bold) + paint(" ", appColorText, bg, false)
+		label := " " + num + " "
+		st.s += paint(" ", appColorText, bg, false) + paint(num, appColorSubtle, bg, false)
+		if name != "" {
+			label += name + " "
+			st.s += paint(" ", appColorText, bg, false) + paint(name, nameFg, bg, bold)
+		}
+		st.s += paint(" ", appColorText, bg, false)
+		if i == m.activeTab {
+			st.underFrom, st.underTo = col, col+lipgloss.Width(label)
+		}
 		col += lipgloss.Width(label)
 	}
+	st.width = col
+	return st
+}
 
+// renderTopBar renders the tab bar and the rule under it: the wordmark, the
+// numbered tabs, and the running timer (or idle) on the right; the rule
+// carries a primary underline under the active tab. The running pill comes
+// first: when the bar is short, the task name goes, then the inactive tabs'
+// names, then the wordmark's name.
+func (m AppModel) renderTopBar() string {
+	bg := appColorBgAlt
 	margin := paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false)
-	var right string
+	var pill string
 	if r := m.running; r != nil {
-		pill := paint(" "+theme.GlyphLive+" "+model.FormatDuration(r.Duration())+" ", appColorBg, appColorGreen, true)
-		room := m.width - lipgloss.Width(left) - lipgloss.Width(pill) - theme.Margin - 3
-		if room >= 4 {
-			right = paint(truncateStr(r.Task, room)+" ", appColorText, bg, false)
-		}
-		right += pill + margin
+		// Whole seconds, cut rather than rounded, like the Timers view's
+		// hero and rows, so the pill never runs a second ahead of them.
+		elapsed := max(0, time.Since(r.StartTime).Truncate(time.Second))
+		pill = paint(" "+theme.GlyphLive+" "+model.FormatDuration(elapsed)+" ", appColorBg, appColorGreen, true)
 	} else {
-		right = paint(theme.GlyphLive+" idle", appColorSubtle, bg, false) + margin
+		pill = paint(theme.GlyphLive+" idle", appColorSubtle, bg, false)
 	}
-	gap := max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))
-	line := left + paint(strings.Repeat(" ", gap), appColorText, bg, false) + right
+	pillW := lipgloss.Width(pill) + theme.Margin
+
+	st := m.tabStrip(0)
+	for level := 1; level <= 2 && st.width+1+pillW > m.width; level++ {
+		st = m.tabStrip(level)
+	}
+
+	right := pill + margin
+	if r := m.running; r != nil {
+		if room := m.width - st.width - pillW - 3; room >= 4 {
+			right = paint(truncateStr(r.Task, room)+" ", appColorText, bg, false) + right
+		}
+	}
+	gap := max(1, m.width-st.width-lipgloss.Width(right))
+	line := st.s + paint(strings.Repeat(" ", gap), appColorText, bg, false) + right
 	line = lipgloss.NewStyle().MaxWidth(m.width).Render(line)
 
-	underFrom, underTo = min(underFrom, m.width), min(underTo, m.width)
+	underFrom, underTo := min(st.underFrom, m.width), min(st.underTo, m.width)
 	ruleLine := paint(strings.Repeat("─", underFrom), appColorBorder, appColorBg, false) +
 		paint(strings.Repeat("━", underTo-underFrom), appColorPrimary, appColorBg, false) +
 		paint(strings.Repeat("─", max(0, m.width-underTo)), appColorBorder, appColorBg, false)
@@ -442,8 +498,10 @@ func (m AppModel) renderBottomBar() string {
 	}
 	room := inner - lipgloss.Width(msg) - 2
 
+	// q quit comes last, so it's the first key dropped when the line is
+	// short.
 	keys, w := "", 0
-	for i, h := range m.activeViewHelp() {
+	for i, h := range append(m.activeViewHelp(), views.Hotkey{Key: "q", Label: "quit"}) {
 		cw := hotkeyChipWidth(h)
 		if i > 0 {
 			cw += len(hotkeySep)
@@ -465,15 +523,19 @@ func (m AppModel) renderBottomBar() string {
 	return ruleLine + "\n" + lipgloss.NewStyle().MaxWidth(m.width).Render(line)
 }
 
+// truncateStr cuts s to at most max terminal cells, ending in "…" when it
+// cuts. Like views' truncate, it counts display width, not runes.
 func truncateStr(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= max {
+	if ansi.StringWidth(s) <= max {
 		return s
 	}
-	return string(runes[:max-1]) + "…"
+	if max == 1 {
+		return ansi.Truncate(s, 1, "")
+	}
+	return ansi.Truncate(s, max, "…")
 }
 
 // renderBody renders the centered content column.

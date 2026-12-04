@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/theme"
@@ -459,5 +461,140 @@ func TestRenderBottomBar_KeysAndStatus(t *testing.T) {
 	}
 	if strings.Contains(line, "start/sto") && !strings.Contains(line, "start/stop") {
 		t.Errorf("a key was cut mid-chip: %q", line)
+	}
+}
+
+// The running pill keeps its place on a short tab bar: the task name goes
+// first, then the inactive tabs' names, then the wordmark's name.
+func TestRenderTopBar_PillHasPriority(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	for _, w := range []int{MinWidth, 70, 80, 100, 140} {
+		m.width = w
+		for _, tab := range []int{TabTimers, TabProjects, TabReports} {
+			m.activeTab = tab
+			lines := strings.Split(plainText(m.renderTopBar()), "\n")
+			if got := lipgloss.Width(lines[0]); got != w {
+				t.Errorf("%d cols: tab bar is %d wide", w, got)
+			}
+			if !regexp.MustCompile(theme.GlyphLive + ` \d+:\d\d:\d\d   $`).MatchString(lines[0]) {
+				t.Errorf("%d cols, tab %d: the pill is cut: %q", w, tab, lines[0])
+			}
+			if !strings.Contains(lines[0], tabNames[tab]) {
+				t.Errorf("%d cols: the active tab's name is gone: %q", w, lines[0])
+			}
+			// The underline sits under the active tab's label.
+			rule := []rune(lines[1])
+			from := strings.IndexRune(string(rule), '━')
+			label := []rune(lines[0])[len([]rune(string(rule)[:from])):]
+			if from < 0 || !strings.HasPrefix(string(label), fmt.Sprintf(" %d %s ", tab+1, tabNames[tab])) {
+				t.Errorf("%d cols, tab %d: underline at %d doesn't sit under the tab: %q / %q", w, tab, from, lines[0], lines[1])
+			}
+		}
+	}
+	m.width, m.activeTab = 140, TabTimers
+	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, "◷ notch") || !strings.Contains(bar, "2 Projects") || !strings.Contains(bar, "Pricing page layout") {
+		t.Errorf("a wide bar should keep everything: %q", bar)
+	}
+}
+
+// A task in wide characters is cut by display width, so it can't push the
+// pill off the bar.
+func TestRenderTopBar_WideCharacterTask(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 100)
+	p, _ := d.CreateProject(c.ID, "Website")
+	if _, err := d.StartEntry(p.ID, "日本語のとても長いタスク名前をここに書きます🎉🎉🎉🎉🎉🎉"); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.running, _ = d.GetRunningEntry()
+	for _, w := range []int{80, 100} {
+		m.width = w
+		line := strings.Split(plainText(m.renderTopBar()), "\n")[0]
+		if lipgloss.Width(line) != w || !regexp.MustCompile(theme.GlyphLive+` \d+:\d\d:\d\d   $`).MatchString(line) {
+			t.Errorf("%d cols: %q (%d wide)", w, line, lipgloss.Width(line))
+		}
+	}
+	if got := truncateStr("日本語テキスト", 5); got != "日本…" {
+		t.Errorf("truncateStr by width = %q, want 日本…", got)
+	}
+}
+
+// Below the minimum size the whole screen is a centred note, not a layout
+// that wraps over itself.
+func TestView_TooSmall(t *testing.T) {
+	for _, sz := range [][2]int{{MinWidth - 1, 40}, {120, MinHeight - 1}, {20, 5}} {
+		m := sampleApp(t, sz[0], sz[1])
+		out := m.View()
+		lines := strings.Split(out, "\n")
+		if len(lines) != sz[1] {
+			t.Errorf("%v: %d lines", sz, len(lines))
+		}
+		for _, l := range lines {
+			if lipgloss.Width(l) != sz[0] {
+				t.Errorf("%v: a line is %d wide", sz, lipgloss.Width(l))
+			}
+		}
+		got := plainText(out)
+		want := fmt.Sprintf("need at least %d×%d", MinWidth, MinHeight)
+		if sz[0] >= lipgloss.Width(want) && (!strings.Contains(got, "Terminal too small") || !strings.Contains(got, want)) {
+			t.Errorf("%v: no too-small note:\n%s", sz, got)
+		}
+		if strings.Contains(got, "TASK") {
+			t.Errorf("%v: the layout still draws", sz)
+		}
+	}
+	m := sampleApp(t, MinWidth, MinHeight)
+	if got := plainText(m.View()); strings.Contains(got, "Terminal too small") || !strings.Contains(got, "TASK") {
+		t.Errorf("at exactly the minimum the layout should draw:\n%s", got)
+	}
+}
+
+// q quit ends the key line when there's room, and is the first key dropped.
+func TestRenderBottomBar_Quit(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	if line := plainText(m.renderBottomBar()); !strings.Contains(line, "d  delete    q  quit") {
+		t.Errorf("wide key line should end in q quit: %q", line)
+	}
+	m.width = 75
+	line := plainText(m.renderBottomBar())
+	if strings.Contains(line, "q  quit") || !strings.Contains(line, "e  edit") {
+		t.Errorf("a short key line should drop q quit first: %q", line)
+	}
+}
+
+// Switching tabs closes the compact layout's details.
+func TestTabSwitch_ClosesDetails(t *testing.T) {
+	m := sampleApp(t, 90, 32)
+	step := func(msg tea.Msg) {
+		u, _ := m.Update(msg)
+		m = u.(AppModel)
+	}
+	for _, k := range []rune{'1', '2', '3', '4'} {
+		step(runeKey('1'))
+		step(tea.KeyMsg{Type: tea.KeyEnter})
+		if !strings.Contains(plainText(m.View()), "╭─ Entry") {
+			t.Fatal("setup: enter should open the details")
+		}
+		step(runeKey(k))
+		step(runeKey('1'))
+		if strings.Contains(plainText(m.View()), "╭─ Entry") {
+			t.Errorf("after switching to tab %c and back, the details are still open", k)
+		}
+	}
+}
+
+// The pill cuts the running time to whole seconds, as the Timers view does,
+// so the two never disagree by a rounded-up second.
+func TestRenderTopBar_PillTruncatesSeconds(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	r := *m.running
+	r.StartTime = time.Now().Add(-(time.Minute + 700*time.Millisecond))
+	m.running = &r
+	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, theme.GlyphLive+" 0:01:00 ") {
+		t.Errorf("pill should read 0:01:00 for 1m0.7s: %q", bar)
 	}
 }

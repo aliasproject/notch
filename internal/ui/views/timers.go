@@ -340,6 +340,18 @@ type TimersModel struct {
 	// the compact layout (enter opens it, enter or esc closes it). The wide
 	// layout always shows the pane.
 	detailOpen bool
+
+	// selectRunning moves the cursor to the running entry when the next
+	// entry list arrives: set when r or space starts a timer, so the new
+	// entry is the one selected.
+	selectRunning bool
+}
+
+// CloseDetail closes the compact layout's detail pane; the app calls it on
+// a tab switch, so coming back shows the list.
+func (m TimersModel) CloseDetail() TimersModel {
+	m.detailOpen = false
+	return m
 }
 
 type timersPreset int
@@ -418,12 +430,11 @@ func (m *TimersModel) recomputeFiltered() {
 // ── Day grouping ──────────────────────────────────────────────────────────────
 //
 // The list is rendered as a sequence of "lines": a day-header line (just the
-// day label — see renderDayHeaderLine) followed by that day's entry rows.
+// day label and its subtotal — see renderDayHeaderLine) followed by that day's entry rows.
 // Since `filtered` is sorted DESC by start time, a day's entries are always
-// contiguous, so this needs only a single pass. There's no per-day total any
-// more: on a multi-day filter (e.g. "This Week") repeating a Total line under
-// every day read as cluttered, so there's one grand total in the table's
-// footer instead (see filteredTotals/renderFooterTotals).
+// contiguous, so this needs only a single pass. Each day header carries the
+// day's subtotal, and the footer the range's total (see renderDayHeaderLine
+// and renderListFoot in timers_view.go).
 
 type timersLineKind int
 
@@ -452,32 +463,8 @@ func (m TimersModel) buildLines() []timersLine {
 	return lines
 }
 
-// filteredTotals sums duration/earnings across every currently filtered
-// entry, regardless of day — the grand total shown in the table's footer
-// row (see renderFooterTotals). The currently-running entry, if any, is
-// included: its Duration()/Earnings() are already live (see
-// model.Entry.Duration), so the total ticks up in step with that entry's own
-// row above it rather than appearing "frozen" while its row keeps counting.
-func (m TimersModel) filteredTotals() (time.Duration, float64) {
-	var dur time.Duration
-	var earned float64
-	for _, e := range m.filtered {
-		dur += e.Duration()
-		if e.Project != nil && e.Project.Client != nil {
-			earned += e.Earnings(e.Project.Client.HourlyRate)
-		}
-	}
-	return dur, earned
-}
-
-// friendlyDay formats a local calendar day as "Today", "Yesterday", or
-// "Mon, Jan 2".
-func friendlyDay(t time.Time) string {
-	return friendlyDayAt(t, time.Now())
-}
-
-// friendlyDayAt is friendlyDay relative to now instead of the wall clock,
-// so tests can pin "today" rather than racing midnight.
+// friendlyDayAt formats a local calendar day as "Today", "Yesterday" or
+// "Mon Jan 2" relative to now, as the Timers list's day headers show it.
 func friendlyDayAt(t, now time.Time) string {
 	now = now.Local()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
@@ -594,7 +581,7 @@ func (m TimersModel) IsBusy() bool {
 }
 
 // Help returns the contextual hotkey string for the view's current mode, for
-// display in the app-level hotkey bar (see app.go renderHotkeyBar).
+// display in the app-level hotkey bar (see app.go renderBottomBar).
 func (m TimersModel) Help() []Hotkey {
 	switch m.mode {
 	case timersModeNew, timersModeEdit:
@@ -638,8 +625,26 @@ func (m TimersModel) Update(msg tea.Msg) (TimersModel, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	case timerEntriesMsg:
+		// Keep the cursor on the same entry, by ID, when the list reloads
+		// (a tick, another process's change, or this view's own action);
+		// after r or space starts a timer, move it to the new running one.
+		var keepID int64
+		if e := m.selectedEntry(); e != nil {
+			keepID = e.ID
+		}
 		m.entries = []*model.Entry(msg)
 		m.recomputeFiltered()
+		want := func(e *model.Entry) bool { return e.ID == keepID }
+		if m.selectRunning {
+			want = func(e *model.Entry) bool { return e.IsRunning() }
+			m.selectRunning = false
+		}
+		for i, e := range m.filtered {
+			if want(e) {
+				m.cursor = i
+				break
+			}
+		}
 		m.clampOffset()
 		return m, nil
 
@@ -683,6 +688,7 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 
 	case key.Matches(msg, timersKeys.Edit):
 		if e := m.selectedEntry(); e != nil {
+			m.detailOpen = false
 			return m, m.openFormCmd(e.ID)
 		}
 
@@ -696,6 +702,7 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 			if entry.IsRunning() {
 				return m, m.stopCmd(entry.ID)
 			}
+			m.selectRunning = true
 			return m, m.startCmd(entry.ProjectID, entry.Task)
 		}
 
@@ -717,21 +724,11 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 
 	case key.Matches(msg, timersKeys.Today):
 		today := time.Now().Local().Format("2006-01-02")
-		m.dateFrom, m.dateTo = today, today
-		m.preset = timersPresetToday
-		m.fromInput.SetValue(today)
-		m.toInput.SetValue(today)
-		m.cursor = 0
-		m.recomputeFiltered()
+		m.setRange(timersPresetToday, today, today)
 
 	case key.Matches(msg, timersKeys.Yesterday):
 		yesterday := time.Now().Local().AddDate(0, 0, -1).Format("2006-01-02")
-		m.dateFrom, m.dateTo = yesterday, yesterday
-		m.preset = timersPresetYesterday
-		m.fromInput.SetValue(yesterday)
-		m.toInput.SetValue(yesterday)
-		m.cursor = 0
-		m.recomputeFiltered()
+		m.setRange(timersPresetYesterday, yesterday, yesterday)
 
 	case key.Matches(msg, timersKeys.Week):
 		now := time.Now().Local()
@@ -740,26 +737,15 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 			weekday = 7
 		}
 		monday := now.AddDate(0, 0, -(weekday - 1))
-		m.dateFrom = monday.Format("2006-01-02")
-		m.dateTo = now.Format("2006-01-02")
-		m.preset = timersPresetWeek
-		m.fromInput.SetValue(m.dateFrom)
-		m.toInput.SetValue(m.dateTo)
-		m.cursor = 0
-		m.recomputeFiltered()
+		m.setRange(timersPresetWeek, monday.Format("2006-01-02"), now.Format("2006-01-02"))
 
 	case key.Matches(msg, timersKeys.Month):
 		now := time.Now().Local()
-		m.dateFrom = now.Format("2006-01") + "-01"
-		m.dateTo = now.Format("2006-01-02")
-		m.preset = timersPresetMonth
-		m.fromInput.SetValue(m.dateFrom)
-		m.toInput.SetValue(m.dateTo)
-		m.cursor = 0
-		m.recomputeFiltered()
+		m.setRange(timersPresetMonth, now.Format("2006-01")+"-01", now.Format("2006-01-02"))
 
 	case key.Matches(msg, timersKeys.Resume):
 		if entry := m.selectedEntry(); entry != nil && !entry.IsRunning() {
+			m.selectRunning = true
 			return m, m.startCmd(entry.ProjectID, entry.Task)
 		}
 
@@ -772,12 +758,7 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		m.detailOpen = false
 
 	case key.Matches(msg, timersKeys.All):
-		m.dateFrom, m.dateTo = "", ""
-		m.preset = timersPresetAll
-		m.fromInput.SetValue("")
-		m.toInput.SetValue("")
-		m.cursor = 0
-		m.recomputeFiltered()
+		m.setRange(timersPresetAll, "", "")
 
 	case key.Matches(msg, timersKeys.Filter):
 		m.mode = timersModeFilter
@@ -787,6 +768,17 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		return m, textinput.Blink
 	}
 	return m, nil
+}
+
+// setRange shows the entries from from to to ("YYYY-MM-DD", "" for no
+// bound), with the list scrolled back to its first entry.
+func (m *TimersModel) setRange(p timersPreset, from, to string) {
+	m.preset = p
+	m.dateFrom, m.dateTo = from, to
+	m.fromInput.SetValue(from)
+	m.toInput.SetValue(to)
+	m.cursor, m.offset = 0, 0
+	m.recomputeFiltered()
 }
 
 // openFormCmd loads clients+projects then opens the form.
@@ -1003,6 +995,7 @@ func (m TimersModel) updateConfirm(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 	// clients.go/projects.go's confirm-delete dispatch.
 	case msg.String() == "y", msg.String() == "Y":
 		m.mode = timersModeList
+		m.detailOpen = false
 		e := m.selectedEntry()
 		if e == nil {
 			return m, nil
@@ -1025,14 +1018,10 @@ func (m TimersModel) updateFilter(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, timersKeys.Confirm):
-		m.dateFrom = strings.TrimSpace(m.fromInput.Value())
-		m.dateTo = strings.TrimSpace(m.toInput.Value())
-		m.preset = timersPresetCustom
 		m.mode = timersModeList
 		m.fromInput.Blur()
 		m.toInput.Blur()
-		m.cursor = 0
-		m.recomputeFiltered()
+		m.setRange(timersPresetCustom, strings.TrimSpace(m.fromInput.Value()), strings.TrimSpace(m.toInput.Value()))
 		return m, nil
 
 	case msg.Type == tea.KeyTab, msg.Type == tea.KeyShiftTab:

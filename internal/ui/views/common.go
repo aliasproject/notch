@@ -43,7 +43,7 @@ type RunningChangedMsg struct{}
 type ReloadMsg struct{}
 
 // Hotkey is one key/label pair returned by a view's Help(), for display in
-// the app-level hotkey bar (see app.go renderHotkeyBar). Key holds the raw
+// the app-level hotkey bar (see app.go renderBottomBar). Key holds the raw
 // key name(s) (e.g. "n", "tab / shift+tab") which the bar renders inside its
 // own boxed cap, separate from Label's plain descriptive text.
 type Hotkey struct {
@@ -333,24 +333,24 @@ func renderBadge(text string, bg lipgloss.Color) string {
 
 // ── Shared utilities ──────────────────────────────────────────────────────────
 
+// truncate cuts s to at most max terminal cells, ending in "…" when it cuts.
+// It counts display width, not runes: CJK and most emoji take two cells.
 func truncate(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= max {
+	if ansi.StringWidth(s) <= max {
 		return s
 	}
-	if max <= 1 {
-		return string(runes[:max])
+	if max == 1 {
+		return ansi.Truncate(s, 1, "")
 	}
-	return string(runes[:max-1]) + "…"
+	return ansi.Truncate(s, max, "…")
 }
 
-// entryDetailLines is the fixed height of an entry detail pane (Started/
-// Notes/Status — see TimersModel.renderDetail and
-// ReportsModel.renderEntryDetail). Both must always emit exactly this many
-// lines, note or no note, so that rowsBudget/entriesRowsBudget's table
+// entryDetailLines is the fixed height of the Reports entry detail pane
+// (Started/Notes/Status — see ReportsModel.renderEntryDetail). It must always
+// emit exactly this many lines, note or no note, so that rowsBudget/entriesRowsBudget's table
 // window never grows or shrinks depending on which row happens to be
 // selected.
 const entryDetailLines = 3

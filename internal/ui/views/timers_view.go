@@ -23,6 +23,7 @@ import (
 	"github.com/aliasproject/notch/internal/status"
 	"github.com/aliasproject/notch/internal/theme"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ── Styled segments ───────────────────────────────────────────────────────────
@@ -133,18 +134,28 @@ func entryTimes(e *model.Entry, sep string) string {
 	return clockTime(e.StartTime) + sep + end
 }
 
-// earned is e's earnings at its client's usable rate, and whether it has a
-// rate at all.
-func earned(e *model.Entry) (float64, bool) {
+// durationAt is e's length at now: a running entry's time so far, in whole
+// seconds, so the hero, the rows and the day subtotals drawn from one now
+// always agree.
+func durationAt(e *model.Entry, now time.Time) time.Duration {
+	if e.EndTime != nil {
+		return e.EndTime.Sub(e.StartTime)
+	}
+	return max(0, now.Sub(e.StartTime).Truncate(time.Second))
+}
+
+// earned is e's earnings at now at its client's usable rate, and whether it
+// has a rate at all.
+func earned(e *model.Entry, now time.Time) (float64, bool) {
 	rate := status.HourlyRate(e)
 	if rate == 0 {
 		return 0, false
 	}
-	return e.Earnings(rate), true
+	return durationAt(e, now).Hours() * rate, true
 }
 
-func earnedText(e *model.Entry) string {
-	if x, ok := earned(e); ok {
+func earnedText(e *model.Entry, now time.Time) string {
+	if x, ok := earned(e, now); ok {
 		return formatMoney(x)
 	}
 	return "—"
@@ -257,37 +268,55 @@ func (m TimersModel) runningEntry() *model.Entry {
 	return nil
 }
 
-// dayTotals sums the filtered entries of one local day: their time, and
-// their earnings rounded once, with ok false if none of them has a rate.
-func (m TimersModel) dayTotals(day string) (time.Duration, float64, bool) {
-	return sumEntries(m.filtered, func(e *model.Entry) bool {
-		return e.StartTime.Local().Format("2006-01-02") == day
-	})
+// total is a set of entries' time, and their earnings rounded once, with
+// paid false if none of them has a rate.
+type total struct {
+	d    time.Duration
+	x    float64
+	paid bool
 }
 
-func sumEntries(es []*model.Entry, keep func(*model.Entry) bool) (time.Duration, float64, bool) {
-	var d time.Duration
-	var x float64
-	any := false
+func (t total) duration() string { return model.FormatDuration(t.d) }
+
+func (t total) money() string {
+	if !t.paid {
+		return "—"
+	}
+	return formatMoney(t.x)
+}
+
+func (t total) text() string { return t.duration() + "  ·  " + t.money() }
+
+func sumEntries(es []*model.Entry, now time.Time) total {
+	var t total
 	for _, e := range es {
-		if !keep(e) {
-			continue
-		}
-		d += e.Duration()
-		if v, ok := earned(e); ok {
-			x += v
-			any = true
+		t.d += durationAt(e, now)
+		if v, ok := earned(e, now); ok {
+			t.x += v
+			t.paid = true
 		}
 	}
-	return d, status.Cents(x), any
+	t.x = status.Cents(t.x)
+	return t
 }
 
-func totalsText(d time.Duration, x float64, ok bool) string {
-	money := "—"
-	if ok {
-		money = formatMoney(x)
+// dayTotals sums the filtered entries by local day ("2006-01-02"), and
+// returns the widest duration and amount among them, so every day header's
+// subtotal lines up in the same two columns.
+func (m TimersModel) dayTotals(now time.Time) (days map[string]total, durW, moneyW int) {
+	byDay := map[string][]*model.Entry{}
+	for _, e := range m.filtered {
+		k := e.StartTime.Local().Format("2006-01-02")
+		byDay[k] = append(byDay[k], e)
 	}
-	return model.FormatDuration(d) + "  ·  " + money
+	days = make(map[string]total, len(byDay))
+	for k, es := range byDay {
+		t := sumEntries(es, now)
+		days[k] = t
+		durW = max(durW, lipgloss.Width(t.duration()))
+		moneyW = max(moneyW, lipgloss.Width(t.money()))
+	}
+	return days, durW, moneyW
 }
 
 // ── Layout ────────────────────────────────────────────────────────────────────
@@ -312,14 +341,14 @@ func (m TimersModel) tableWidth() int {
 	return m.innerWidth()
 }
 
-// Fixed list columns: the cursor gutter and the space after it, then
-// DURATION, a gap, STATUS (wide layout), EARNED and a trailing space.
+// Fixed list columns (design/tokens.json): the cursor gutter and the space
+// after it, then DURATION, a gap, STATUS, EARNED and a trailing space.
 const (
 	tLead     = theme.Gutter + 1
-	tDuration = 10
-	tGap      = 2
-	tStatus   = 12
-	tEarned   = 10
+	tDuration = theme.ColDuration
+	tGap      = theme.ColGap
+	tStatus   = theme.ColStatus
+	tEarned   = theme.ColEarned
 	tTrail    = 1
 )
 
@@ -337,15 +366,16 @@ func (m TimersModel) tableCols() (task, place, stat int) {
 	return max(1, flex-stat), 0, stat
 }
 
-// Fixed rows around the list: the hero (6 rows wide, 4 compact), a blank,
+// Fixed rows around the list: the hero (tui-hero-rows, or
+// tui-hero-rows-compact), a blank,
 // the range chips and a blank; then the column titles and a rule above the
 // rows, and a rule and the totals below. The compact layout also keeps a
 // blank and two summary rows at the bottom.
 func (m TimersModel) heroRows() int {
 	if m.wide() {
-		return 6
+		return theme.HeroRows
 	}
-	return 4
+	return theme.HeroRowsCompact
 }
 
 func (m TimersModel) fixedRows() int {
@@ -386,12 +416,13 @@ func (m TimersModel) heroWide(w int, now time.Time) []string {
 	statsW := 1 + labelW + 2 + valueW + 2
 	leftW := max(10, w-2-1-statsW)
 
-	var left [4][2][]seg // per row: left-aligned and right-aligned parts
+	var left [theme.HeroRows - 2][2][]seg // per row inside the borders: left- and right-aligned parts
 	if r := m.runningEntry(); r != nil {
-		digits := blockText(model.FormatDuration(r.Duration()))
+		digits := blockText(model.FormatDuration(durationAt(r, now)))
 		meta := "since " + clockTime(r.StartTime)
 		if rate := status.HourlyRate(r); rate != 0 {
-			meta += "  ·  " + formatRate(rate) + "  ·  " + formatMoney(r.Earnings(rate)) + " so far"
+			x, _ := earned(r, now)
+			meta += "  ·  " + formatRate(rate) + "  ·  " + formatMoney(x) + " so far"
 		}
 		textW := max(1, leftW-2-lipgloss.Width(digits[0])-4)
 		left[0] = [2][]seg{{{s: "NOW TRACKING", fg: cGreen, bold: true}}, {{s: digits[0], fg: cGreen, bold: true}}}
@@ -406,7 +437,7 @@ func (m TimersModel) heroWide(w int, now time.Time) []string {
 	}
 
 	out := []string{boxTop(w)}
-	for i := 0; i < 4; i++ {
+	for i := range left {
 		row := renderSegs(cBg, boxSide()) +
 			spread(leftW, cBg, append([]seg{{s: "  "}}, left[i][0]...), append(left[i][1], seg{s: "  "})) +
 			renderSegs(cBg, boxSide())
@@ -432,9 +463,9 @@ func (m TimersModel) heroCompact(w int, now time.Time) []string {
 	t := m.heroTotalsAt(now)
 	inner := max(10, w-2)
 	today := "today " + model.FormatDuration(t.today)
-	var rows [2][2][]seg
+	var rows [theme.HeroRowsCompact - 2][2][]seg
 	if r := m.runningEntry(); r != nil {
-		elapsed := model.FormatDuration(r.Duration())
+		elapsed := model.FormatDuration(durationAt(r, now))
 		taskW := max(1, inner-2-2-lipgloss.Width(elapsed)-4)
 		placeW := max(1, inner-4-lipgloss.Width(today)-4)
 		rows[0] = [2][]seg{
@@ -459,39 +490,40 @@ func (m TimersModel) heroCompact(w int, now time.Time) []string {
 // ── Range chips ───────────────────────────────────────────────────────────────
 
 type rangeChip struct {
-	label  string
-	preset timersPreset
+	key, label string
+	preset     timersPreset
 }
 
 func (m TimersModel) rangeChips() []rangeChip {
+	today := rangeChip{"t", "Today", timersPresetToday}
+	week := rangeChip{"w", "Week", timersPresetWeek}
+	month := rangeChip{"m", "Month", timersPresetMonth}
+	all := rangeChip{"a", "All", timersPresetAll}
 	if m.wide() {
-		return []rangeChip{
-			{"Today", timersPresetToday}, {"Week", timersPresetWeek}, {"Month", timersPresetMonth},
-			{"All", timersPresetAll}, {"Custom…", timersPresetCustom},
-		}
+		return []rangeChip{today, week, month, all, {"f", "Custom…", timersPresetCustom}}
 	}
-	chips := []rangeChip{
-		{"Today", timersPresetToday}, {"Week", timersPresetWeek}, {"All", timersPresetAll},
-	}
+	chips := []rangeChip{today, week, all}
 	// A preset with no chip of its own here (Month, or y's Yesterday) still
 	// shows while it's the active one.
 	switch m.preset {
 	case timersPresetMonth:
-		chips = append(chips[:2], rangeChip{"Month", timersPresetMonth}, chips[2])
+		chips = []rangeChip{today, week, month, all}
 	case timersPresetYesterday:
-		chips = append([]rangeChip{chips[0], {"Yesterday", timersPresetYesterday}}, chips[1:]...)
+		chips = []rangeChip{today, {"y", "Yesterday", timersPresetYesterday}, week, all}
 	}
-	return append(chips, rangeChip{"…", timersPresetCustom})
+	return append(chips, rangeChip{"f", "…", timersPresetCustom})
 }
 
 func (m TimersModel) renderRangeChips(w int, now time.Time) string {
 	left := []seg{{s: "Range", fg: cSubtle}, {s: " "}}
+	// Each chip's key sits just before it, in subtle, so the range keys
+	// stay on screen.
 	for _, c := range m.rangeChips() {
 		chip := seg{s: " " + c.label + " ", fg: cDim}
 		if c.preset == m.preset {
 			chip = seg{s: chip.s, fg: cBg, bg: cPrimary, bold: true}
 		}
-		left = append(left, seg{s: " "}, chip)
+		left = append(left, seg{s: " "}, seg{s: c.key, fg: cSubtle}, chip)
 	}
 	var right []seg
 	if m.preset == timersPresetCustom || m.preset == timersPresetYesterday {
@@ -530,14 +562,22 @@ func rule(tw int, above, below bool) string {
 	return renderSegs(cBg, seg{s: string(runes), fg: cBorder})
 }
 
-func (m TimersModel) renderDayHeaderLine(l timersLine, tw int) string {
-	d, x, ok := m.dayTotals(l.day.Format("2006-01-02"))
-	return spread(tw, cBg,
-		[]seg{{s: " "}, {s: friendlyDay(l.day), fg: cPrimary, bold: true}},
-		[]seg{{s: totalsText(d, x, ok), fg: cSubtle}, {s: " "}})
+// dayHeads is what every day header in one frame shares: the subtotals and
+// the widths that line their two columns up.
+type dayHeads struct {
+	days         map[string]total
+	durW, moneyW int
+	now          time.Time
 }
 
-func (m TimersModel) renderEntryRow(e *model.Entry, sel bool, tw int) string {
+func (m TimersModel) renderDayHeaderLine(day time.Time, tw int, h dayHeads) string {
+	t := h.days[day.Format("2006-01-02")]
+	return spread(tw, cBg,
+		[]seg{{s: " "}, {s: friendlyDayAt(day, h.now), fg: cPrimary, bold: true}},
+		[]seg{{s: fitRight(t.duration(), h.durW) + "  ·  " + fitRight(t.money(), h.moneyW), fg: cSubtle}, {s: " "}})
+}
+
+func (m TimersModel) renderEntryRow(e *model.Entry, sel bool, tw int, now time.Time) string {
 	task, place, stat := m.tableCols()
 	bg := cBg
 	lead := seg{s: strings.Repeat(" ", tLead)}
@@ -545,7 +585,7 @@ func (m TimersModel) renderEntryRow(e *model.Entry, sel bool, tw int) string {
 		bg = cBgAlt
 		lead = seg{s: theme.GlyphCursor + strings.Repeat(" ", tLead-lipgloss.Width(theme.GlyphCursor)), fg: cPrimary}
 	}
-	durSeg := seg{s: fitRight(model.FormatDuration(e.Duration()), tDuration)}
+	durSeg := seg{s: fitRight(model.FormatDuration(durationAt(e, now)), tDuration)}
 	if e.IsRunning() {
 		durSeg.fg, durSeg.bold = cGreen, true
 	}
@@ -558,19 +598,19 @@ func (m TimersModel) renderEntryRow(e *model.Entry, sel bool, tw int) string {
 		durSeg,
 		seg{s: strings.Repeat(" ", tGap)},
 		seg{s: fit(statText, stat), fg: statFg},
-		seg{s: fitRight(earnedText(e), tEarned), fg: cDim},
+		seg{s: fitRight(earnedText(e, now), tEarned), fg: cDim},
 	)
 	return spread(tw, bg, segs, nil)
 }
 
-func (m TimersModel) renderListFoot(tw int) []string {
+func (m TimersModel) renderListFoot(tw int, now time.Time) []string {
 	n := len(m.filtered)
-	d, x, ok := sumEntries(m.filtered, func(*model.Entry) bool { return true })
+	all := sumEntries(m.filtered, now)
 	return []string{
 		rule(tw, false, false),
 		spread(tw, cBg,
 			[]seg{{s: " "}, {s: fmt.Sprintf("%d %s", n, plural(n, "entry", "entries")), fg: cSubtle}},
-			[]seg{{s: "Total  " + totalsText(d, x, ok), bold: true}, {s: " "}}),
+			[]seg{{s: "Total  " + all.text(), bold: true}, {s: " "}}),
 	}
 }
 
@@ -584,7 +624,9 @@ func plural(n int, one, many string) string {
 // renderList is the list's column titles, its window of day headers and
 // entries (with a sticky day header when the window starts mid-day), and
 // the totals: always the same height while scrolling.
-func (m TimersModel) renderList(tw int) []string {
+func (m TimersModel) renderList(tw int, now time.Time) []string {
+	h := dayHeads{now: now}
+	h.days, h.durW, h.moneyW = m.dayTotals(now)
 	out := m.renderTableHead(tw)
 	lines := m.buildLines()
 	budget := m.rowsBudget()
@@ -595,14 +637,14 @@ func (m TimersModel) renderList(tw int) []string {
 	rows := 0
 	if len(visible) > 0 && visible[0].kind != timersLineHeader {
 		e := m.filtered[visible[0].entryIdx]
-		out = append(out, m.renderDayHeaderLine(timersLine{kind: timersLineHeader, day: e.StartTime.Local()}, tw))
+		out = append(out, m.renderDayHeaderLine(e.StartTime.Local(), tw, h))
 		rows++
 	}
 	for _, l := range visible {
 		if l.kind == timersLineHeader {
-			out = append(out, m.renderDayHeaderLine(l, tw))
+			out = append(out, m.renderDayHeaderLine(l.day, tw, h))
 		} else {
-			out = append(out, m.renderEntryRow(m.filtered[l.entryIdx], l.entryIdx == m.cursor, tw))
+			out = append(out, m.renderEntryRow(m.filtered[l.entryIdx], l.entryIdx == m.cursor, tw, now))
 		}
 		rows++
 	}
@@ -611,7 +653,7 @@ func (m TimersModel) renderList(tw int) []string {
 			out = append(out, blankLine(tw))
 		}
 	}
-	return append(out, m.renderListFoot(tw)...)
+	return append(out, m.renderListFoot(tw, now)...)
 }
 
 // ── Detail pane ───────────────────────────────────────────────────────────────
@@ -631,23 +673,47 @@ func detailKeys(e *model.Entry) [][2]string {
 	return [][2]string{{"i", inv}, {"p", paid}, {"e", "edit"}, {"r", "resume"}, {"d", "delete"}}
 }
 
-// detailNoteRows caps how many rows the Notes field takes in the pane.
-const detailNoteRows = 3
+// boxRow is one row of the detail box and how readily it goes when the box
+// must fit fewer rows: 0 never goes (the borders, the task and the keys);
+// higher numbers go first.
+type boxRow struct {
+	s    string
+	drop int
+}
 
-func (m TimersModel) renderDetailBox(e *model.Entry, w int) []string {
+// Drop ranks, highest first: spacing, then the extra lines of a long note,
+// then the fields the list or summary already shows, then the rest. The
+// borders, the task and the keys always stay, so the box stays closed and
+// every key stays reachable.
+const (
+	dropSpacing   = 9
+	dropMoreNotes = 8
+	dropSpacer    = 7
+	dropRate      = 6
+	dropPlace     = 5
+	dropDate      = 4
+	dropRule      = 3
+	dropMoney     = 2
+	dropCore      = 1
+)
+
+// renderDetailBox draws e's detail box w wide and at most rows tall,
+// dropping rows by rank to fit (see boxRow). It returns nil when even the
+// borders, the task and the keys don't fit, or rows is 0 or less.
+func (m TimersModel) renderDetailBox(e *model.Entry, w, rows int, now time.Time) []string {
 	inner := max(10, w-2)
-	const labelW = 10
+	labelW := theme.DetailLabel
 	valueW := max(1, inner-2-labelW)
 	side := renderSegs(cBg, boxSide())
 	row := func(segs ...seg) string {
 		return side + spread(inner, cBg, append([]seg{{s: " "}}, segs...), []seg{{s: " "}}) + side
 	}
-	field := func(label string, value seg) string {
+	field := func(label string, value seg, drop int) boxRow {
 		value.s = truncate(value.s, valueW)
 		if value.fg == "" {
 			value.fg = cDim
 		}
-		return row(seg{s: fit(label, labelW), fg: cSubtle}, value)
+		return boxRow{row(seg{s: fit(label, labelW), fg: cSubtle}, value), drop}
 	}
 
 	title := " Entry "
@@ -667,57 +733,66 @@ func (m TimersModel) renderDetailBox(e *model.Entry, w int) []string {
 			client = e.Project.Client.Name
 		}
 	}
-	earnedSeg := seg{s: earnedText(e), fg: cText, bold: true}
 
-	out := []string{top, row(),
-		field("Task", seg{s: e.Task, fg: cText, bold: true}),
-		field("Client", seg{s: client}),
-		field("Project", seg{s: project}),
-		field("Date", seg{s: e.StartTime.Local().Format("Mon, Jan 2")}),
-		field("Time", seg{s: entryTimes(e, " – ")}),
-		field("Duration", seg{s: model.FormatDuration(e.Duration())}),
-		field("Rate", seg{s: rate}),
-		field("Earned", earnedSeg),
-		field("Status", seg{s: statText, fg: statFg}),
+	box := []boxRow{{top, 0}, {row(), dropSpacing},
+		field("Task", seg{s: e.Task, fg: cText, bold: true}, 0),
+		field("Client", seg{s: client}, dropPlace),
+		field("Project", seg{s: project}, dropPlace),
+		field("Date", seg{s: e.StartTime.Local().Format("Mon, Jan 2")}, dropDate),
+		field("Time", seg{s: entryTimes(e, " – ")}, dropCore),
+		field("Duration", seg{s: model.FormatDuration(durationAt(e, now))}, dropRate),
+		field("Rate", seg{s: rate}, dropRate),
+		field("Earned", seg{s: earnedText(e, now), fg: cText, bold: true}, dropMoney),
+		field("Status", seg{s: statText, fg: statFg}, dropCore),
 	}
 	notes := wrapWords(strings.TrimSpace(e.Notes), valueW)
 	if len(notes) == 0 {
 		notes = []string{"—"}
 	}
-	if len(notes) > detailNoteRows {
-		notes = notes[:detailNoteRows]
-		notes[detailNoteRows-1] = truncate(notes[detailNoteRows-1]+" …", valueW)
+	if len(notes) > theme.DetailNoteRows {
+		notes = notes[:theme.DetailNoteRows]
+		notes[len(notes)-1] = truncate(notes[len(notes)-1]+" …", valueW)
 	}
 	for i, n := range notes {
-		label := ""
+		label, drop := "", dropMoreNotes
 		if i == 0 {
-			label = "Notes"
+			label, drop = "Notes", dropDate
 		}
-		out = append(out, field(label, seg{s: n}))
+		box = append(box, field(label, seg{s: n}, drop))
 	}
-	out = append(out, row(), row(seg{s: strings.Repeat("─", max(0, inner-2)), fg: cBorder}))
+	box = append(box, boxRow{row(), dropSpacer}, boxRow{row(seg{s: strings.Repeat("─", max(0, inner-2)), fg: cBorder}), dropRule})
 	for _, k := range detailKeys(e) {
-		out = append(out, row(seg{s: " " + k[0] + " ", bg: cBgAlt, bold: true}, seg{s: " " + k[1], fg: cSubtle}))
+		box = append(box, boxRow{row(seg{s: " " + k[0] + " ", bg: cBgAlt, bold: true}, seg{s: " " + k[1], fg: cSubtle}), 0})
 	}
-	return append(out, row(), boxBottom(w))
+	box = append(box, boxRow{row(), dropSpacing}, boxRow{boxBottom(w), 0})
+	return fitBox(box, rows)
 }
 
-// fitPane keeps a detail box within rows on a short terminal: it drops
-// the key list (its rule, keys and the blank after them) first, then cuts
-// the fields and closes the box.
-func fitPane(box []string, rows, keys int) []string {
-	if rows <= 0 || len(box) <= rows {
-		return box
-	}
-	// The key block is the rule, the keys and a blank, just above the
-	// bottom border.
-	if cut := keys + 2; len(box)-cut <= rows && len(box) > cut+1 {
-		return append(append([]string{}, box[:len(box)-1-cut]...), box[len(box)-1])
-	}
-	if rows < 3 {
+// fitBox drops rows from box, highest rank first and the last of a rank
+// first, until it fits in rows. It returns nil when it can't, and for rows
+// of 0 or less: no box at all rather than one past the bottom.
+func fitBox(box []boxRow, rows int) []string {
+	if rows <= 0 {
 		return nil
 	}
-	return append(append([]string{}, box[:rows-1]...), box[len(box)-1])
+	box = append([]boxRow(nil), box...)
+	for len(box) > rows {
+		at := -1
+		for i, r := range box {
+			if r.drop > 0 && (at < 0 || r.drop >= box[at].drop) {
+				at = i
+			}
+		}
+		if at < 0 {
+			return nil
+		}
+		box = append(box[:at], box[at+1:]...)
+	}
+	out := make([]string, len(box))
+	for i, r := range box {
+		out[i] = r.s
+	}
+	return out
 }
 
 // wrapWords wraps s into lines of at most w cells, breaking at spaces and
@@ -731,13 +806,16 @@ func wrapWords(s string, w int) []string {
 		line := ""
 		for _, word := range strings.Fields(para) {
 			for lipgloss.Width(word) > w {
-				r := []rune(word)
 				if line != "" {
 					out = append(out, line)
 					line = ""
 				}
-				out = append(out, string(r[:w]))
-				word = string(r[w:])
+				head := ansi.Truncate(word, w, "")
+				if head == "" { // a character wider than w
+					head = string([]rune(word)[:1])
+				}
+				out = append(out, head)
+				word = strings.TrimPrefix(word, head)
 			}
 			switch {
 			case line == "":
@@ -801,11 +879,11 @@ func (m TimersModel) viewListAt(now time.Time) string {
 	}
 
 	tw := m.tableWidth()
-	list := m.renderList(tw)
+	list := m.renderList(tw, now)
 	if m.wide() {
 		var pane []string
 		if e := m.selectedEntry(); e != nil {
-			pane = fitPane(m.renderDetailBox(e, theme.DetailWidth), m.innerHeight()-len(out), len(detailKeys(e)))
+			pane = m.renderDetailBox(e, theme.DetailWidth, m.innerHeight()-len(out), now)
 		}
 		for i := 0; i < max(len(list), len(pane)); i++ {
 			l, p := blankLine(tw), blankLine(theme.DetailWidth)
@@ -833,7 +911,9 @@ func (m TimersModel) viewListAt(now time.Time) string {
 		}
 	case m.detailOpen && !m.wide():
 		if e := m.selectedEntry(); e != nil {
-			body = centerOverlay(body, strings.Join(m.renderDetailBox(e, theme.DetailWidth), "\n"))
+			if box := m.renderDetailBox(e, theme.DetailWidth, m.innerHeight(), now); box != nil {
+				body = centerOverlay(body, strings.Join(box, "\n"))
+			}
 		}
 	}
 	return body

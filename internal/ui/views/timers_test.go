@@ -116,7 +116,7 @@ func TestRecomputeFiltered_ClampsCursor(t *testing.T) {
 	}
 }
 
-// ── buildLines / filteredTotals ───────────────────────────────────────────────
+// ── buildLines / sumEntries ───────────────────────────────────────────────
 
 func TestBuildLines_GroupsByDay(t *testing.T) {
 	c := mkClient(1, "Acme", 60)
@@ -144,26 +144,21 @@ func TestBuildLines_GroupsByDay(t *testing.T) {
 	}
 }
 
-func TestFilteredTotals_IncludesRunningEntry(t *testing.T) {
+// The footer total covers every filtered entry, across days, running one
+// included at its time so far.
+func TestSumEntries_IncludesRunningEntry(t *testing.T) {
 	c := mkClient(1, "Acme", 60) // $60/hr
 	p := mkProject(1, "Website", c)
-	// Entries deliberately span two different days — filteredTotals combines
-	// everything currently filtered regardless of day (that's the whole
-	// point: it backs the table's single footer total rather than a per-day
-	// one), unlike the old day-scoped dayTotals it replaced.
+	now := time.Date(2024, 5, 2, 12, 0, 0, 0, time.Local)
 	finished := mkEntry(1, p, "a", time.Date(2024, 5, 1, 9, 0, 0, 0, time.Local), 30) // 30 min => $30
-	running := mkRunningEntry(2, p, "b", time.Now().Add(-10*time.Minute))
+	running := mkRunningEntry(2, p, "b", now.Add(-10*time.Minute))                    // 10 min => $10
 
-	m := TimersModel{filtered: []*model.Entry{finished, running}}
-	dur, earned := m.filteredTotals()
-
-	wantDur := 30*time.Minute + running.Duration()
-	if dur < wantDur-time.Second || dur > wantDur+time.Second {
-		t.Errorf("filteredTotals duration = %v, want ~%v", dur, wantDur)
+	got := sumEntries([]*model.Entry{finished, running}, now)
+	if got.d != 40*time.Minute || got.x != 40 || !got.paid {
+		t.Errorf("sumEntries = %+v, want 40m, $40", got)
 	}
-	wantEarned := 30.0 + running.Earnings(60)
-	if earned < wantEarned-0.05 || earned > wantEarned+0.05 {
-		t.Errorf("filteredTotals earnings = %v, want ~%v", earned, wantEarned)
+	if got.text() != "0:40:00  ·  $40.00" {
+		t.Errorf("text = %q", got.text())
 	}
 }
 
@@ -2069,8 +2064,8 @@ func TestViewList_DayHeaderStaysStickyWhileScrolling(t *testing.T) {
 
 	dayA := time.Date(2024, 5, 10, 20, 0, 0, 0, time.Local)
 	dayB := dayA.AddDate(0, 0, -1)
-	labelA := friendlyDay(dayA)
-	labelB := friendlyDay(dayB)
+	labelA := friendlyDayAt(dayA, time.Now())
+	labelB := friendlyDayAt(dayB, time.Now())
 
 	var entries []*model.Entry
 	for i := 0; i < 8; i++ {
@@ -2453,8 +2448,7 @@ func TestViewList_PaidAndInvoicedStatuses(t *testing.T) {
 
 func TestRenderDayHeaderLine_NarrowGapClamped(t *testing.T) {
 	m := TimersModel{}
-	l := timersLine{day: time.Now()}
-	got := m.renderDayHeaderLine(l, 5) // contentW too small -> gap clamps to 0
+	got := m.renderDayHeaderLine(time.Now(), 5, dayHeads{now: time.Now()}) // contentW too small -> gap clamps to 0
 	if got == "" {
 		t.Fatal("renderDayHeaderLine produced empty output")
 	}
