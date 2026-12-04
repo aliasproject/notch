@@ -157,13 +157,16 @@ func runSummary(args []string) {
 		os.Exit(1)
 	}
 
-	s := status.Summarize(entries, now)
+	// Every finished entry, for the unbilled and outstanding totals.
+	all, err := database.ListEntries(0, "", "", false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error listing entries: %v\n", err)
+		os.Exit(1)
+	}
+
+	s := status.Summarize(entries, all, now)
 	if *jsonOut {
-		b, err := json.Marshal(s)
-		if err != nil {
-			panic(err) // Summary is a flat struct of ints -- cannot fail
-		}
-		fmt.Println(string(b))
+		printJSON(s)
 		return
 	}
 	fmt.Printf("today\t%s\nweek\t%s\n", formatSeconds(s.TodaySeconds), formatSeconds(s.WeekSeconds))
@@ -335,40 +338,93 @@ func runTasks(args []string) {
 	}
 }
 
-// entryOutput is the JSON shape for the "entries" subcommand: one task's
-// individual sessions, for the bar-widget plugin's expandable rows (which
-// delete them one at a time via "delete --id"). EndTime is omitted for the
-// running entry; DurationSeconds is its elapsed time so far.
+// entryOutput is the JSON shape for the "entries" subcommand (and "edit
+// -json"): one entry with its task, project, client and money, for the
+// bar-widget plugin's Timers tab and its expandable task rows. EndTime is
+// omitted for the running entry; DurationSeconds and Earned are its
+// elapsed time and earnings so far. Earned is DurationSeconds at the
+// client's current HourlyRate, rounded to cents, like the TUI's totals.
 type entryOutput struct {
-	ID              int64  `json:"id"`
-	StartTime       string `json:"startTime"`
-	EndTime         string `json:"endTime,omitempty"`
-	DurationSeconds int64  `json:"durationSeconds"`
-	Invoiced        bool   `json:"invoiced"`
-	Paid            bool   `json:"paid"`
-	Notes           string `json:"notes,omitempty"`
+	ID              int64   `json:"id"`
+	ProjectID       int64   `json:"projectId"`
+	ProjectName     string  `json:"projectName"`
+	ClientID        int64   `json:"clientId"`
+	ClientName      string  `json:"clientName"`
+	Task            string  `json:"task"`
+	StartTime       string  `json:"startTime"`
+	EndTime         string  `json:"endTime,omitempty"`
+	DurationSeconds int64   `json:"durationSeconds"`
+	HourlyRate      float64 `json:"hourlyRate"`
+	Earned          float64 `json:"earned"`
+	Invoiced        bool    `json:"invoiced"`
+	Paid            bool    `json:"paid"`
+	Notes           string  `json:"notes,omitempty"`
 }
 
-// runEntries lists one (project, task) pairing's entries, newest first --
-// the sessions behind a single "tasks" row.
+// runEntries lists entries, newest first, in one of two modes.
+//
+// One task (--project with --task): the sessions behind a single "tasks"
+// row, at most --limit (default 20).
+//
+// A range (no --task): every entry whose local start date falls within
+// [--from, --to] (YYYY-MM-DD, either side optional; neither is all time),
+// optionally only one --project's, and only tasks containing --query
+// (case-insensitive). This is the TUI's Timers list: it compares local
+// dates the same way (TimersModel.recomputeFiltered), so a timer started
+// late at night counts on the day it started for the user. No limit
+// unless --limit is given.
 func runEntries(args []string) {
 	fs := flag.NewFlagSet("entries", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "output as JSON")
-	projectID := fs.Int64("project", 0, "project ID (see 'notch tasks -json')")
-	task := fs.String("task", "", "task description, matched exactly")
-	limit := fs.Int("limit", 20, "max entries to list")
+	projectID := fs.Int64("project", 0, "project ID (see 'notch tasks -json'); required with --task")
+	task := fs.String("task", "", "task description, matched exactly; without it, list a date range")
+	from := fs.String("from", "", "range: first local start date, YYYY-MM-DD (default: unbounded)")
+	to := fs.String("to", "", "range: last local start date, YYYY-MM-DD (default: unbounded)")
+	query := fs.String("query", "", "range: only tasks containing this text (case-insensitive)")
+	limit := fs.Int("limit", 0, "max entries to list (default 20 with --task, no limit for a range)")
 	fs.Parse(args)
-
-	// --task is required, like delete's: a blank task is a real pairing,
-	// so a forgotten --task must not quietly list the blank-task entries.
-	taskGiven := false
-	fs.Visit(func(f *flag.Flag) { taskGiven = taskGiven || f.Name == "task" })
-	if *projectID <= 0 || !taskGiven {
-		fmt.Fprintln(os.Stderr, "error: --project <id> and --task <task> are required")
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "error: unexpected argument %q -- quote values with spaces\n", fs.Arg(0))
 		os.Exit(1)
 	}
-	if *limit < 1 {
+
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if given["limit"] && *limit < 1 {
 		fmt.Fprintln(os.Stderr, "error: --limit must be at least 1")
+		os.Exit(1)
+	}
+	if given["project"] && *projectID <= 0 {
+		fmt.Fprintln(os.Stderr, "error: --project must be a positive project ID")
+		os.Exit(1)
+	}
+
+	// --task given (even empty, for a blank task) means one task's sessions.
+	byTask := given["task"]
+	if byTask {
+		if *projectID <= 0 {
+			fmt.Fprintln(os.Stderr, "error: --task needs --project <id>")
+			os.Exit(1)
+		}
+		if given["from"] || given["to"] || given["query"] {
+			fmt.Fprintln(os.Stderr, "error: --from/--to/--query list a range; leave out --task")
+			os.Exit(1)
+		}
+		if !given["limit"] {
+			*limit = 20
+		}
+	}
+	for _, d := range []struct{ flag, val string }{{"from", *from}, {"to", *to}} {
+		if d.val == "" {
+			continue
+		}
+		if _, err := time.ParseInLocation("2006-01-02", d.val, time.Local); err != nil {
+			fmt.Fprintf(os.Stderr, "error: --%s %q: want a date like 2026-12-03\n", d.flag, d.val)
+			os.Exit(1)
+		}
+	}
+	if *from != "" && *to != "" && *from > *to {
+		fmt.Fprintln(os.Stderr, "error: --from is after --to")
 		os.Exit(1)
 	}
 
@@ -380,13 +436,25 @@ func runEntries(args []string) {
 		fmt.Fprintf(os.Stderr, "error listing entries: %v\n", err)
 		os.Exit(1)
 	}
+	q := strings.ToLower(*query)
 	var entries []*model.Entry
 	for _, e := range all {
-		if e.Task == *task {
-			entries = append(entries, e)
-			if len(entries) >= *limit {
-				break
+		if byTask {
+			if e.Task != *task {
+				continue
 			}
+		} else {
+			day := e.StartTime.Local().Format("2006-01-02")
+			if (*from != "" && day < *from) || (*to != "" && day > *to) {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(e.Task), q) {
+				continue
+			}
+		}
+		entries = append(entries, e)
+		if *limit > 0 && len(entries) >= *limit {
+			break
 		}
 	}
 
@@ -404,7 +472,12 @@ func runEntries(args []string) {
 		if e.EndTime != nil {
 			end = e.EndTime.Local().Format("15:04")
 		}
-		fmt.Printf("%d\t%s–%s\t%s\n", e.ID, e.StartTime.Local().Format("2006-01-02 15:04"), end, formatSeconds(int64(e.Duration()/time.Second)))
+		line := fmt.Sprintf("%d\t%s–%s\t%s", e.ID, e.StartTime.Local().Format("2006-01-02 15:04"), end, formatSeconds(int64(e.Duration()/time.Second)))
+		if !byTask {
+			o := toEntryOutput(e)
+			line += fmt.Sprintf("\t%s › %s\t%s", o.ClientName, o.ProjectName, e.Task)
+		}
+		fmt.Println(line)
 	}
 }
 
@@ -762,10 +835,21 @@ func isBool(s string) bool {
 
 // toEntryOutput is one entry in the shape "entries -json" prints.
 func toEntryOutput(e *model.Entry) entryOutput {
+	rate := status.HourlyRate(e)
 	o := entryOutput{
-		ID: e.ID, StartTime: e.StartTime.Format(time.RFC3339),
+		ID: e.ID, ProjectID: e.ProjectID, Task: e.Task,
+		StartTime:       e.StartTime.Format(time.RFC3339),
 		DurationSeconds: int64(e.Duration() / time.Second),
+		HourlyRate:      rate,
+		Earned:          status.Cents(e.Earnings(rate)),
 		Invoiced:        e.Invoiced, Paid: e.Paid, Notes: e.Notes,
+	}
+	if e.Project != nil {
+		o.ProjectName = e.Project.Name
+		o.ClientID = e.Project.ClientID
+		if e.Project.Client != nil {
+			o.ClientName = e.Project.Client.Name
+		}
 	}
 	if e.EndTime != nil {
 		o.EndTime = e.EndTime.Format(time.RFC3339)
