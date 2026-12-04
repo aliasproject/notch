@@ -803,7 +803,7 @@ func TestProjectsSaveForm_EditSuccess(t *testing.T) {
 	m := ProjectsModel{
 		db: d, mode: projectsModeEditProject,
 		clients: []*model.Client{c}, projects: []*model.Project{p}, cursor: 0,
-		clientID: c.ID, inputs: inputs,
+		clientID: c.ID, inputs: inputs, editingID: p.ID,
 	}
 
 	got, cmd := m.saveForm()
@@ -843,7 +843,7 @@ func TestProjectsSaveForm_EditError(t *testing.T) {
 	m := ProjectsModel{
 		db: d, mode: projectsModeEditProject,
 		clients: []*model.Client{c}, projects: []*model.Project{p2}, cursor: 0,
-		clientID: c.ID, inputs: inputs,
+		clientID: c.ID, inputs: inputs, editingID: p2.ID,
 	}
 
 	got, cmd := m.saveForm()
@@ -860,26 +860,45 @@ func TestProjectsSaveForm_EditError(t *testing.T) {
 	_ = p1
 }
 
-func TestProjectsSaveForm_EditWithNoSelectedProjectResetsMode(t *testing.T) {
+// Edit project saves to the project it opened for, even when a reload
+// under it moves the cursor; when that project is gone it closes and
+// says so.
+func TestProjectsEditForm_SavesToTheProjectItOpenedFor(t *testing.T) {
 	d := newTestDB(t)
-	c, err := d.CreateClient("Acme", 100)
-	if err != nil {
-		t.Fatal(err)
+	c, _ := d.CreateClient("Acme", 0)
+	webP, _ := d.CreateProject(c.ID, "Web")
+	appP, _ := d.CreateProject(c.ID, "App")
+	web, _ := d.GetProject(webP.ID) // with its client, as the tab loads them
+	app, _ := d.GetProject(appP.ID)
+	m := ProjectsModel{db: d, clients: []*model.Client{c}, projects: []*model.Project{web, app}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('e')) // on Web
+	m, _ = m.Update(projectsDataMsg{clients: []*model.Client{c}, projects: []*model.Project{app, web}})
+	m.inputs[projFieldName].SetValue("Website")
+	got, _ := m.saveForm()
+	if got.mode != projectsModeList {
+		t.Fatalf("mode = %v, errs %v; want it saved", got.mode, got.errs)
 	}
-	inputs := makeProjectInputs(nil, "")
-	inputs[projFieldName].SetValue("Website")
-	m := ProjectsModel{
-		db: d, mode: projectsModeEditProject,
-		clients: []*model.Client{c}, projects: nil, cursor: 0,
-		clientID: c.ID, inputs: inputs,
+	if p, _ := d.GetProject(web.ID); p.Name != "Website" {
+		t.Errorf("Web is now %q, want Website", p.Name)
+	}
+	if p, _ := d.GetProject(app.ID); p.Name != "App" {
+		t.Errorf("App is now %q, want it untouched", p.Name)
 	}
 
-	got, cmd := m.saveForm()
-	if got.mode != projectsModeList {
-		t.Errorf("mode = %v, want projectsModeList", got.mode)
+	m, _ = got.updateList(runeKey('e'))
+	if err := d.DeleteProject(m.editingID); err != nil {
+		t.Fatal(err)
 	}
-	if cmd != nil {
-		t.Error("want nil cmd when there is no selected project to update")
+	got, cmd := m.saveForm()
+	if got.mode != projectsModeList || cmd == nil {
+		t.Fatalf("mode %v; want the form closed when its project is gone", got.mode)
+	}
+	found := false
+	for _, msg := range runCmd(t, cmd) {
+		found = found || msg == ErrMsg(errProjectGone)
+	}
+	if !found {
+		t.Errorf("want %q", errProjectGone)
 	}
 }
 

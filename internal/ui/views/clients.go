@@ -297,6 +297,13 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 	if m.editingID == 0 {
 		_, err = m.db.CreateClient(name, rate)
 	} else {
+		// Saved to the client the form opened for; deleted elsewhere
+		// meanwhile, the form closes rather than write to nothing.
+		if _, gerr := m.db.GetClient(m.editingID); errors.Is(gerr, db.ErrNotFound) {
+			m.mode = clientModeList
+			m.errs = nil
+			return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errClientGone))
+		}
 		err = m.db.UpdateClient(&model.Client{ID: m.editingID, Name: name, HourlyRate: rate})
 	}
 	if errors.Is(err, db.ErrClientNameTaken) {

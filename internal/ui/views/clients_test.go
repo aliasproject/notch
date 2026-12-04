@@ -737,3 +737,44 @@ func TestClientsConfirm_DeletesTheClientItOpenedFor(t *testing.T) {
 		t.Errorf("mode %v; want the confirm closed with %q when its client is gone", got.mode, errClientGone)
 	}
 }
+
+// Edit client saves to the client it opened for; when that client is
+// deleted elsewhere meanwhile, the form closes and says so, rather than
+// reporting a save that wrote nothing.
+func TestClientsEditForm_GoneClientClosesTheForm(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 95)
+	other, _ := d.CreateClient("Beta", 0)
+	m := ClientsModel{db: d, clients: []*model.Client{c, other}, width: 100, height: 30}
+	m, _ = m.updateList(listKeyMsg("e")) // on Acme
+	m, _ = m.Update(clientsLoadedMsg{clients: []*model.Client{other, c}})
+	m.inputs[clientFieldName].SetValue("Acme Co")
+	got, _ := m.submitForm()
+	if got.mode != clientModeList {
+		t.Fatalf("mode = %v, errs %v; want it saved", got.mode, got.errs)
+	}
+	if a, _ := d.GetClient(c.ID); a.Name != "Acme Co" {
+		t.Errorf("Acme is now %q, want Acme Co", a.Name)
+	}
+	if b, _ := d.GetClient(other.ID); b.Name != "Beta" {
+		t.Errorf("Beta is now %q, want it untouched", b.Name)
+	}
+
+	m, _ = m.updateList(listKeyMsg("e"))
+	if err := d.DeleteClient(m.editingID); err != nil {
+		t.Fatal(err)
+	}
+	got, cmd := m.submitForm()
+	if got.mode != clientModeList || cmd == nil {
+		t.Fatalf("mode %v; want the form closed when its client is gone", got.mode)
+	}
+	found := false
+	for _, msg := range runCmd(t, cmd) {
+		found = found || msg == ErrMsg(errClientGone)
+	}
+	if !found {
+		t.Errorf("want %q", errClientGone)
+	}
+}
+
+func listKeyMsg(k string) tea.KeyMsg { return runeKey([]rune(k)[0]) }

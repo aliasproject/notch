@@ -88,6 +88,10 @@ type ProjectsModel struct {
 	// it opened, so a reload under it can't change what's deleted.
 	deleteFocused bool
 	deleteID      int64
+
+	// editingID is the project Edit project opened for: it saves to that
+	// one, never to the row under the cursor at save time.
+	editingID int64
 }
 
 func NewProjects(database *db.DB) ProjectsModel {
@@ -210,6 +214,7 @@ func (m ProjectsModel) updateList(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
 				m.clientID = p.Client.ID
 			}
 			m.mode = projectsModeEditProject
+			m.editingID = p.ID
 			m.inputs = makeProjectInputs(p, clientName)
 			m.errs = nil
 			m = m.focus(projFieldClient)
@@ -353,13 +358,18 @@ func (m ProjectsModel) saveForm() (ProjectsModel, tea.Cmd) {
 	case projectsModeNewProject:
 		_, err = m.db.CreateProject(m.clientID, name)
 	case projectsModeEditProject:
-		p := m.selectedProject()
-		if p == nil {
+		// Saved to the project the form opened for. A fresh copy, so a
+		// refused rename doesn't show in the list; deleted elsewhere
+		// meanwhile, the form closes.
+		p, gerr := m.db.GetProject(m.editingID)
+		if errors.Is(gerr, db.ErrNotFound) {
 			m.mode = projectsModeList
-			return m, nil
+			m.errs = nil
+			return m, tea.Batch(loadProjectsData(m.db), ErrCmd(errProjectGone))
 		}
-		// Edit a copy: the list shares p, and a refused rename mustn't
-		// show there.
+		if gerr != nil {
+			return m, ErrCmd(gerr.Error())
+		}
 		edited := *p
 		edited.ClientID = m.clientID
 		edited.Name = name
