@@ -1,6 +1,7 @@
 package views
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -402,7 +403,8 @@ func TestDetailOpen_ClearedByEditAndDelete(t *testing.T) {
 }
 
 // A reload keeps the cursor on the same entry; after r or space starts a
-// timer, the reload selects the new running entry.
+// timer, the start's own result selects the new entry. (The races around
+// that are in timers_start_test.go.)
 func TestReload_KeepsSelectionByID(t *testing.T) {
 	m := boardTimers(140, 36) // cursor on "Logo explorations", ID 2
 	c := mkClient(9, "New", 50)
@@ -427,7 +429,7 @@ func TestReload_KeepsSelectionByID(t *testing.T) {
 			reloaded = append(reloaded, &e)
 		}
 		started := mkRunningEntry(100, m.selectedEntry().Project, m.selectedEntry().Task, time.Now())
-		m, _ = m.Update(timerEntriesMsg(append([]*model.Entry{started}, reloaded...)))
+		m, _ = m.Update(timerStartedMsg{entries: append([]*model.Entry{started}, reloaded...), id: started.ID})
 		if e := m.selectedEntry(); e == nil || e.ID != 100 {
 			t.Errorf("%q: after the start, the cursor is on %+v, want the new running entry", k.String(), e)
 		}
@@ -469,5 +471,63 @@ func TestWrapWords(t *testing.T) {
 	}
 	if got := wrapWords("abcdefghij", 4); strings.Join(got, "|") != "abcd|efgh|ij" {
 		t.Errorf("long word: %q", got)
+	}
+}
+
+// The wide layout needs the width and the rows for its pane: one row short,
+// a wide terminal gets the compact layout instead of a blank pane column.
+func TestWide_NeedsRoomForThePane(t *testing.T) {
+	// innerHeight = height-2; the pane starts below the hero and the chips.
+	need := theme.HeroRows + chipRows + paneMinRows() + 2
+	short := boardTimers(130, need-1)
+	got := plain(short.viewListAt(time.Now()))
+	if short.wide() || strings.Contains(got, "NOW TRACKING") || !strings.Contains(got, "enter for details") {
+		t.Errorf("130×%d should get the compact layout:\n%s", need-1, got)
+	}
+	tall := boardTimers(130, need)
+	got = plain(tall.viewListAt(time.Now()))
+	for _, want := range []string{"NOW TRACKING", "╭─ Entry", "Logo explorations", "i  mark invoiced", "d  delete"} {
+		if !tall.wide() || !strings.Contains(got, want) {
+			t.Errorf("130×%d should get the wide layout with the whole pane (missing %q):\n%s", need, want, got)
+		}
+	}
+	if n := len(strings.Split(got, "\n")); n > tall.innerHeight() {
+		t.Errorf("130×%d: %d lines, more than %d", need, n, tall.innerHeight())
+	}
+}
+
+// y's Yesterday shows as the active chip in the wide layout too.
+func TestRangeChips_WideYesterday(t *testing.T) {
+	m := boardTimers(140, 36)
+	m, _ = m.Update(runeKey('y'))
+	got := m.renderRangeChips(m.innerWidth(), time.Now())
+	if !strings.Contains(plain(got), "y Yesterday ") {
+		t.Errorf("wide chips after y: %q", plain(got))
+	}
+	forceTrueColor(t)
+	got = m.renderRangeChips(m.innerWidth(), time.Now())
+	var r, g, b int
+	fmt.Sscanf(string(cPrimary), "#%02x%02x%02x", &r, &g, &b)
+	primary := fmt.Sprintf("%d;%d;%d", r, g, b)
+	if bg := activeBackgroundAt(got, "Yesterday"); bg != primary {
+		t.Errorf("the Yesterday chip's background is %q, want primary %s", bg, primary)
+	}
+}
+
+// The compact details close when a new-timer form opens, and when the
+// terminal widens into the wide layout (so they don't come back on a later
+// narrowing).
+func TestDetailOpen_ClearedByNewAndWidening(t *testing.T) {
+	m := boardTimers(90, 28)
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(runeKey('n'))
+	if m.detailOpen {
+		t.Error("n should close the details")
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.SetSize(140, 36)
+	m.SetSize(90, 28)
+	if m.detailOpen {
+		t.Error("widening and narrowing again should leave the details closed")
 	}
 }

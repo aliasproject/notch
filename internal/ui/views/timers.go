@@ -340,11 +340,16 @@ type TimersModel struct {
 	// the compact layout (enter opens it, enter or esc closes it). The wide
 	// layout always shows the pane.
 	detailOpen bool
+}
 
-	// selectRunning moves the cursor to the running entry when the next
-	// entry list arrives: set when r or space starts a timer, so the new
-	// entry is the one selected.
-	selectRunning bool
+// timerStartedMsg is the entry list after this view started a timer, with
+// the new entry's ID, so that list (and no other) selects it. Carrying the
+// ID in the message, not in model state, means a failed start leaves
+// nothing behind, and a reload landing before the new entry exists can't
+// use the selection up.
+type timerStartedMsg struct {
+	entries []*model.Entry
+	id      int64
 }
 
 // CloseDetail closes the compact layout's detail pane; the app calls it on
@@ -389,6 +394,11 @@ func NewTimers(database *db.DB) TimersModel {
 func (m *TimersModel) SetSize(w, h int) {
 	m.width = w
 	m.height = h
+	// The wide layout always shows the pane, so an overlay opened while
+	// compact closes rather than coming back after a later narrowing.
+	if m.wide() {
+		m.detailOpen = false
+	}
 }
 
 // selectedEntry returns the entry under the cursor, or nil if filtered is
@@ -626,27 +636,16 @@ func (m TimersModel) Update(msg tea.Msg) (TimersModel, tea.Cmd) {
 
 	case timerEntriesMsg:
 		// Keep the cursor on the same entry, by ID, when the list reloads
-		// (a tick, another process's change, or this view's own action);
-		// after r or space starts a timer, move it to the new running one.
+		// (a tick, another process's change, or this view's own action).
 		var keepID int64
 		if e := m.selectedEntry(); e != nil {
 			keepID = e.ID
 		}
-		m.entries = []*model.Entry(msg)
-		m.recomputeFiltered()
-		want := func(e *model.Entry) bool { return e.ID == keepID }
-		if m.selectRunning {
-			want = func(e *model.Entry) bool { return e.IsRunning() }
-			m.selectRunning = false
-		}
-		for i, e := range m.filtered {
-			if want(e) {
-				m.cursor = i
-				break
-			}
-		}
-		m.clampOffset()
-		return m, nil
+		return m.setEntries(msg, keepID), nil
+
+	case timerStartedMsg:
+		// After r or space starts a timer, select the new entry.
+		return m.setEntries(msg.entries, msg.id), nil
 
 	case openFormMsg:
 		m = m.handleOpenForm(msg)
@@ -684,6 +683,7 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		}
 
 	case key.Matches(msg, timersKeys.New):
+		m.detailOpen = false
 		return m, m.openFormCmd(0)
 
 	case key.Matches(msg, timersKeys.Edit):
@@ -702,7 +702,6 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 			if entry.IsRunning() {
 				return m, m.stopCmd(entry.ID)
 			}
-			m.selectRunning = true
 			return m, m.startCmd(entry.ProjectID, entry.Task)
 		}
 
@@ -745,7 +744,6 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 
 	case key.Matches(msg, timersKeys.Resume):
 		if entry := m.selectedEntry(); entry != nil && !entry.IsRunning() {
-			m.selectRunning = true
 			return m, m.startCmd(entry.ProjectID, entry.Task)
 		}
 
@@ -768,6 +766,22 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		return m, textinput.Blink
 	}
 	return m, nil
+}
+
+// setEntries replaces the entry list and puts the cursor on the entry with
+// ID id when the range shows it (otherwise where recomputeFiltered clamps
+// it).
+func (m TimersModel) setEntries(entries []*model.Entry, id int64) TimersModel {
+	m.entries = entries
+	m.recomputeFiltered()
+	for i, e := range m.filtered {
+		if e.ID == id {
+			m.cursor = i
+			break
+		}
+	}
+	m.clampOffset()
+	return m
 }
 
 // setRange shows the entries from from to to ("YYYY-MM-DD", "" for no
@@ -1069,12 +1083,13 @@ func (m TimersModel) startCmd(projectID int64, task string) tea.Cmd {
 		if err := m.db.StopAllRunning(); err != nil {
 			return ErrMsg(err.Error())
 		}
-		if _, err := m.db.StartEntry(projectID, task); err != nil {
+		e, err := m.db.StartEntry(projectID, task)
+		if err != nil {
 			return ErrMsg(err.Error())
 		}
 		return tea.BatchMsg{
 			func() tea.Msg { return RunningChangedMsg{} },
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			func() tea.Msg { return timerStartedMsg{entries: mustLoadEntries(m.db), id: e.ID} },
 			func() tea.Msg { return StatusMsg("Timer started") },
 		}
 	}
