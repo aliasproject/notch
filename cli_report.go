@@ -1,8 +1,9 @@
 package main
 
-// The "report" command: the TUI's Reports tab for scripts and the bar
-// panel (ALI-2613). internal/report does the work, so every consumer gets
-// the same numbers.
+// The "report" command (ALI-2613): a date range's totals, hours by day and
+// rows by client and project, for scripts and the bar panel.
+// internal/report does the work, which the TUI's Reports tab and CSV
+// export are to use too (ALI-2618).
 
 import (
 	"flag"

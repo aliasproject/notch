@@ -132,6 +132,18 @@ func TestBuild_DaysCoverTheRangeAndOpenSides(t *testing.T) {
 	if n := len(all.Days); n != 14 || all.Days[0].Date != "2026-11-20" || all.Days[n-1].Date != "2026-12-03" {
 		t.Errorf("all-time days run %v…%v (%d), want 2026-11-20…2026-12-03 (14)", all.Days[0].Date, all.Days[n-1].Date, n)
 	}
+	// Wider than a year: only the entries' span, not millions of rows.
+	wide := Build(sample(), Range{"2026-01-01", "9999-12-31"})
+	if n := len(wide.Days); n != 14 || wide.Days[0].Date != "2026-11-20" {
+		t.Errorf("wide range days = %d from %v, want 14 from 2026-11-20", n, wide.Days[0].Date)
+	}
+	if year := Build(sample(), Range{"2026-01-01", "2026-12-31"}); len(year.Days) != 365 {
+		t.Errorf("a year's range lists %d days, want all 365", len(year.Days))
+	}
+	if none := Build(sample(), Range{"2000-01-01", "2001-12-31"}); len(none.Days) != 0 {
+		t.Errorf("wide range with no entries lists %d days, want 0", len(none.Days))
+	}
+
 	empty := Build(nil, Range{})
 	if empty.Days == nil || len(empty.Days) != 0 || empty.Clients == nil || empty.Earned != 0 || empty.AverageRate != 0 {
 		t.Errorf("empty report = %+v, want empty (non-nil) lists and zeros", empty)

@@ -4,8 +4,10 @@ import (
 	"encoding/csv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aliasproject/notch/internal/report"
+	"github.com/aliasproject/notch/internal/status"
 )
 
 func TestReport_JSONMatchesSeed(t *testing.T) {
@@ -57,10 +59,11 @@ func TestReport_TextAndDefaults(t *testing.T) {
 			t.Errorf("text report missing %q:\n%s", want, out)
 		}
 	}
-	// No range flags: this month, which the November seed is outside of
-	// unless the test runs in November 2026.
-	if out := mustCLI(t, path, "report", "-json"); !strings.Contains(out, `"from":"`) {
-		t.Errorf("default report = %s", out)
+	// No range flags: this month, up to today.
+	now := time.Now()
+	def := decodeJSON[report.Report](t, mustCLI(t, path, "report", "-json"))
+	if want := status.StartOfMonth(now).Format("2006-01-02"); def.From != want || def.To != now.Format("2006-01-02") {
+		t.Errorf("default range = %+v, want %s to today", def.Range, want)
 	}
 }
 

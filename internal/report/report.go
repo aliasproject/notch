@@ -1,8 +1,10 @@
 // Package report builds notch's time and money report for a date range:
-// the totals, hours by day, and rows by client and project that the TUI's
-// Reports tab and the bar panel show, and the per-entry CSV both export.
-// "notch report" prints it; the TUI and panel use the same code, so their
-// numbers agree.
+// the totals, hours by day, and rows by client and project that the
+// redesigned TUI Reports tab and the bar panel show, and the per-entry CSV
+// both export. "notch report" prints it. The TUI's Reports tab (ALI-2618)
+// and the panel (ALI-2622) are to switch to this package; until then the
+// TUI's tab still uses db.ReportByProject, which reads start dates in UTC,
+// so near midnight the two can put an entry on different days.
 package report
 
 import (
@@ -243,9 +245,18 @@ func byName(a string, aID int64, b string, bID int64) bool {
 	return aID < bID
 }
 
-// days lists each date of r, or of the entries' span where r is open.
+// maxFullDays is the longest range whose every date Days lists: a year,
+// leap day included. A wider range lists only the dates from its first
+// entry to its last, so --to 9999-12-31 can't build millions of rows.
+const maxFullDays = 366
+
+// days lists each date of r, or of the entries' span where r is open or
+// longer than maxFullDays.
 func days(r Range, in []*model.Entry, byDay map[string]int64) []Day {
 	from, to := r.From, r.To
+	if from != "" && to != "" && spanDays(from, to) > maxFullDays {
+		from, to = "", ""
+	}
 	if len(in) > 0 {
 		if from == "" {
 			from = localDay(in[0].StartTime)
@@ -269,6 +280,17 @@ func days(r Range, in []*model.Entry, byDay map[string]int64) []Day {
 		out = append(out, Day{Date: day, Seconds: byDay[day]})
 	}
 	return out
+}
+
+// spanDays counts the dates from from to to, inclusive, or 0 if either
+// doesn't parse.
+func spanDays(from, to string) int {
+	a, err1 := time.Parse(dateLayout, from)
+	b, err2 := time.Parse(dateLayout, to)
+	if err1 != nil || err2 != nil {
+		return 0
+	}
+	return int(b.Sub(a).Hours()/24) + 1
 }
 
 // CSVHeader is the first row WriteCSV writes.
