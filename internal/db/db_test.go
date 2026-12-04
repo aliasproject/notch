@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1260,5 +1261,140 @@ func TestEditTaskEntries_RejectedBillingSkipsRename(t *testing.T) {
 	}
 	if got := billingState(t, d); strings.Join(got, " ") != "b:I- b:I- b:-- a:-- c:--" {
 		t.Fatalf("state = %v, want entries 1-2 renamed to b and invoiced, 3 untouched", got)
+	}
+}
+
+// ── Checked deletes and name errors ─────────────────────────────────────────
+
+func TestNameTakenErrors(t *testing.T) {
+	d := newTestDB(t)
+	a, b := mustClient(t, d, "Acme"), mustClient(t, d, "Beta")
+	if _, err := d.CreateClient("Acme", 0); !errors.Is(err, db.ErrClientNameTaken) {
+		t.Errorf("CreateClient duplicate: err = %v, want ErrClientNameTaken", err)
+	}
+	b.Name = "Acme"
+	if err := d.UpdateClient(b); !errors.Is(err, db.ErrClientNameTaken) {
+		t.Errorf("UpdateClient to a taken name: err = %v, want ErrClientNameTaken", err)
+	}
+	if _, err := d.CreateProject(a.ID, "Website"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := d.CreateProject(b.ID, "Website") // same name, other client: fine
+	if err != nil {
+		t.Fatalf("CreateProject under another client: %v", err)
+	}
+	if _, err := d.CreateProject(a.ID, "Website"); !errors.Is(err, db.ErrProjectNameTaken) {
+		t.Errorf("CreateProject duplicate: err = %v, want ErrProjectNameTaken", err)
+	}
+	p.ClientID = a.ID
+	if err := d.UpdateProject(p); !errors.Is(err, db.ErrProjectNameTaken) {
+		t.Errorf("UpdateProject into a client with that name: err = %v, want ErrProjectNameTaken", err)
+	}
+	if _, err := d.GetClient(999); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("GetClient(999): err = %v, want ErrNotFound", err)
+	}
+	if _, err := d.GetProject(999); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("GetProject(999): err = %v, want ErrNotFound", err)
+	}
+}
+
+func countEntries(t *testing.T, d *db.DB) int {
+	t.Helper()
+	es, err := d.ListEntries(0, "", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(es)
+}
+
+func TestDeleteClientChecked(t *testing.T) {
+	d := newTestDB(t)
+	c := mustClient(t, d, "Acme")
+	web, _ := d.CreateProject(c.ID, "Website")
+	api, _ := d.CreateProject(c.ID, "API")
+	empty := mustClient(t, d, "Empty")
+	if _, err := d.CreateProject(empty.ID, "Idle"); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := d.StartEntry(web.ID, "build")
+	if err := d.StopEntry(e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.StartEntry(api.ID, "spec"); err != nil { // left running
+		t.Fatal(err)
+	}
+
+	impact, err := d.DeleteClientChecked(c.ID, false)
+	if !errors.Is(err, db.ErrHasEntries) {
+		t.Fatalf("without withEntries: err = %v, want ErrHasEntries", err)
+	}
+	if impact != (db.DeleteImpact{Projects: 2, Entries: 2, Running: true}) {
+		t.Errorf("impact = %+v, want 2 projects, 2 entries, running", impact)
+	}
+	if _, err := d.GetClient(c.ID); err != nil || countEntries(t, d) != 2 {
+		t.Fatalf("refused delete changed data: client err %v, %d entries", err, countEntries(t, d))
+	}
+
+	if impact, err = d.DeleteClientChecked(c.ID, true); err != nil || impact.Entries != 2 {
+		t.Fatalf("with withEntries: %+v, %v", impact, err)
+	}
+	if _, err := d.GetClient(c.ID); !errors.Is(err, db.ErrNotFound) || countEntries(t, d) != 0 {
+		t.Errorf("after delete: client err %v, %d entries; want gone, 0", err, countEntries(t, d))
+	}
+
+	// A client with projects but no entries goes without withEntries.
+	if impact, err = d.DeleteClientChecked(empty.ID, false); err != nil || impact.Projects != 1 {
+		t.Errorf("empty client: %+v, %v; want deleted with 1 project", impact, err)
+	}
+	if _, err := d.DeleteClientChecked(empty.ID, true); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("deleted client again: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDeleteProjectChecked(t *testing.T) {
+	d := newTestDB(t)
+	p := mustProject(t, d)
+	other, _ := d.CreateProject(p.ClientID, "Other")
+	if _, err := d.StartEntry(other.ID, "keep"); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := d.StartEntry(p.ID, "build") // stops "keep"
+	if err := d.StopEntry(e.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	impact, err := d.DeleteProjectChecked(p.ID, false)
+	if !errors.Is(err, db.ErrHasEntries) || impact != (db.DeleteImpact{Entries: 1}) {
+		t.Fatalf("without withEntries: %+v, %v; want 1 entry, ErrHasEntries", impact, err)
+	}
+	if _, err := d.DeleteProjectChecked(p.ID, true); err != nil {
+		t.Fatalf("with withEntries: %v", err)
+	}
+	if n := countEntries(t, d); n != 1 {
+		t.Errorf("entries left = %d, want 1 (the other project's)", n)
+	}
+	if _, err := d.DeleteProjectChecked(p.ID, true); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("deleted project again: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestUpdate_DeletedRowIsNotFound(t *testing.T) {
+	d := newTestDB(t)
+	p := mustProject(t, d)
+	c, err := d.GetClient(p.ClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateClient(c); err != nil { // unchanged values still count as updated
+		t.Fatalf("UpdateClient with unchanged values: %v", err)
+	}
+	if err := d.DeleteClient(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateClient(c); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("UpdateClient after delete: err = %v, want ErrNotFound", err)
+	}
+	if err := d.UpdateProject(p); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("UpdateProject after delete: err = %v, want ErrNotFound", err)
 	}
 }

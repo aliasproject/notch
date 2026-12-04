@@ -86,10 +86,16 @@ Beyond `status`, notch has a few more one-shot subcommands for driving it from s
 
 ```sh
 notch clients           # list all clients, one per line: "<id>\t<name>"
-notch clients -json     # same, as JSON: [{"id":1,"name":"Acme"}, ...]
+notch clients -json     # same, as JSON: [{"id":1,"name":"Acme","hourlyRate":85,"monthSeconds":36000,"monthEarned":850,"unbilled":1240}, ...]
+notch clients add --name "Acme Co" [--rate 85] [-json]        # add a client (rate defaults to 0)
+notch clients edit --id <n> [--name "Acme Inc"] [--rate 92.50] [-json]
+notch clients delete --id <n> [--yes] [-json]                 # with its projects and their entries
 
 notch projects          # list all projects, one per line: "<id>\t<client> › <project>\t<total>"
-notch projects -json    # same, as JSON: [{"id":1,"name":"Website","clientId":1,"clientName":"Acme","totalSeconds":123}, ...]
+notch projects -json    # same, as JSON: [{"id":1,"name":"Website","clientId":1,"clientName":"Acme","totalSeconds":123,"monthSeconds":36000,"monthEarned":850,"unbilled":1240}, ...]
+notch projects add --client <id> --name "Website" [-json]
+notch projects edit --id <n> [--name "Site"] [--client <id>] [-json]  # --client moves it, entries and all
+notch projects delete --id <n> [--yes] [-json]                # with its entries
 
 notch tasks              # list recently-used (project, task) pairings, most recent first
 notch tasks -json        # same, as JSON: [{"projectId":1,"projectName":"Website","clientName":"Acme","task":"Meeting","totalSeconds":123,"entryCount":4,"invoicedCount":1,"paidCount":0}, ...]
@@ -112,6 +118,8 @@ notch delete                                 # discard the running entry
 notch delete --id <n>                        # delete one entry
 notch delete --project <id> --task "t"       # delete every entry of one task, the running one included
 ```
+
+In `clients -json` and `projects -json`, `monthSeconds` and `monthEarned` are this calendar month's finished time and its value at the client's current rate, clipped to the 1st at local midnight like `summary`'s totals; `unbilled` is every finished entry not yet invoiced, from any date, the same as `summary`'s. All three leave out the running timer, and a client's are its projects' added up, rounded to cents once. `--rate` takes a plain number from 0 to 1,000,000 (`85`, `92.50`; not `$85`). Client names are unique, and so are project names within a client: a clash is an error, not a merge. Names can't be empty or contain tabs or line breaks. `delete` refuses, saying how many entries would go (and whether the running timer is one of them), when a client or project has tracked entries, unless you pass `--yes`; with none it deletes straight away, a client's empty projects included. `-json` on `add` and `edit` prints the result in the list's shape; on `delete`, `{"id":1,"projects":2,"entries":14}`.
 
 Without `--task`, `entries` lists every entry whose local start date falls in `--from`…`--to` (either side optional; neither means all time), like the TUI's Timers list, so a late-night timer counts on the day it started; `--query` keeps tasks containing the text, ignoring case. `earned` is the entry's time at its client's current hourly rate, rounded to cents, and counts the running entry's time so far, which `summary`'s totals leave out (add it yourself, as with the seconds). `summary` counts finished entries only, clipped to local day and week boundaries, so a status bar can add the running entry's elapsed time itself and tick locally (clipping it to local midnight and to Monday if it started before them). Its `earnedToday` and `earnedWeek` are clipped the same way; `unbilled` is every finished entry not yet invoiced and `outstanding` every one invoiced but not paid, from any date (the TUI's Reports card "Outstanding" is both together). Totals are rounded to cents once, so show these rather than adding up each entry's `earned`, which can differ by a cent. The plain-text `summary` is unchanged. `edit --start/--end` take RFC3339 or local `YYYY-MM-DD HH:MM`, with the same rules as the TUI's edit form (the end can't be before the start), and neither can be in the future; `--notes ""` clears notes. A whole-task `edit` renames and/or moves the task, merging it into an existing one if the result matches. `--invoiced` and `--paid` take `=true` or `=false` (write the `=`: `--invoiced false` is rejected) and follow the TUI's rules: an entry is paid only once it's invoiced, so `--paid` on an uninvoiced entry fails unless you pass `--invoiced` too; `--invoiced=false` also clears paid; and a running timer can't be invoiced or paid unless the same edit gives it an `--end`. A rejected edit changes nothing, on one entry or a whole task. The one exception is a timer that another process starts in the task mid-edit, which can leave behind a client or project created by `--client-name` or `--project-name`. A whole-task `edit -json` lists every entry of the resulting task, including any it merged into. `delete` doesn't prompt: callers confirm first. Edits and deletes that match nothing exit non-zero.
 

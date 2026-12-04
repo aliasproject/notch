@@ -2,7 +2,6 @@ package views
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/aliasproject/notch/internal/db"
@@ -219,9 +218,9 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 		m.formErr = "Client name is required."
 		return m, nil
 	}
-	rate, err := strconv.ParseFloat(rateStr, 64)
-	if err != nil || rate < 0 {
-		m.formErr = "Hourly rate must be a valid non-negative number."
+	rate, err := model.ParseRate(rateStr)
+	if err != nil {
+		m.formErr = "Hourly rate must be a number from 0 to 1,000,000."
 		return m, nil
 	}
 

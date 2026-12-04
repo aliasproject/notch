@@ -100,3 +100,46 @@ func TestCents(t *testing.T) {
 		}
 	}
 }
+
+func TestStartOfMonth(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 4, 0, 0, time.Local)
+	if got, want := StartOfMonth(now), time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local); !got.Equal(want) {
+		t.Errorf("StartOfMonth = %v, want %v", got, want)
+	}
+}
+
+func TestTotalsByProject(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	at := func(m time.Month, d, h int) time.Time { return time.Date(2026, m, d, h, 0, 0, 0, time.Local) }
+	client := &model.Client{HourlyRate: 100}
+	mk := func(project int64, start, end time.Time, invoiced, paid bool) *model.Entry {
+		e := mkFinished(start, end)
+		e.ProjectID, e.Invoiced, e.Paid = project, invoiced, paid
+		e.Project = &model.Project{ID: project, Client: client}
+		return e
+	}
+	crossing := mk(1, at(11, 30, 23), at(12, 1, 2), false, false) // 2h this month, 3h in all
+	thisMonth := mk(1, at(12, 2, 9), at(12, 2, 10), true, false)  // invoiced: not unbilled
+	lastYear := mk(1, time.Date(2025, 6, 1, 9, 0, 0, 0, time.Local), time.Date(2025, 6, 1, 10, 0, 0, 0, time.Local), false, false)
+	legacyPaid := mk(2, at(12, 2, 11), at(12, 2, 12), false, true) // paid but not invoiced: not unbilled
+	running := mk(2, at(12, 3, 11), at(12, 3, 11), false, false)
+	running.EndTime = nil
+
+	month := []*model.Entry{crossing, thisMonth, legacyPaid, running}
+	all := []*model.Entry{crossing, thisMonth, lastYear, legacyPaid, running}
+	got := TotalsByProject(month, all, now)
+
+	if p := got[1]; p == nil || p.MonthSeconds != 3*3600 || p.MonthEarned != 300 || p.Unbilled != 400 {
+		t.Errorf("project 1 = %+v, want 3h this month, 300 earned, 400 unbilled (3h crossing + 1h last year)", p)
+	}
+	if p := got[2]; p == nil || p.MonthSeconds != 3600 || p.MonthEarned != 100 || p.Unbilled != 0 {
+		t.Errorf("project 2 = %+v, want 1h this month, 100 earned, 0 unbilled (running skipped)", p)
+	}
+
+	var sum Totals
+	sum.Add(*got[1])
+	sum.Add(*got[2])
+	if sum.MonthSeconds != 4*3600 || sum.MonthEarned != 400 || sum.Unbilled != 400 {
+		t.Errorf("Add = %+v, want 4h, 400, 400", sum)
+	}
+}

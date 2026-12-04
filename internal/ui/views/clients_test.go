@@ -109,7 +109,7 @@ func TestClientsSubmitForm_BlankNameRejected(t *testing.T) {
 }
 
 func TestClientsSubmitForm_InvalidRateRejected(t *testing.T) {
-	cases := []string{"not-a-number", "-5"}
+	cases := []string{"not-a-number", "-5", "NaN", "1e308", "2000000"}
 	for _, rate := range cases {
 		m := ClientsModel{}.openForm(nil)
 		m.inputs[clientFieldName].SetValue("Acme")
