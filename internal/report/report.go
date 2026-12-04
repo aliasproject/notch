@@ -245,29 +245,36 @@ func byName(a string, aID int64, b string, bID int64) bool {
 	return aID < bID
 }
 
-// maxFullDays is the longest range whose every date Days lists: a year,
-// leap day included. A wider range lists only the dates from its first
-// entry to its last, so --to 9999-12-31 can't build millions of rows.
+// maxFullDays is the longest span whose every date Days lists: a year,
+// leap day included. Past that, it lists only the dates from the first
+// entry to the last, so a range like --to 9999-12-31 can't build millions
+// of rows.
 const maxFullDays = 366
 
-// days lists each date of r, or of the entries' span where r is open or
-// longer than maxFullDays.
+// days lists each date of r. An open side runs to the first or last entry
+// instead, and so does the whole list if the span is longer than
+// maxFullDays.
 func days(r Range, in []*model.Entry, byDay map[string]int64) []Day {
-	from, to := r.From, r.To
-	if from != "" && to != "" && spanDays(from, to) > maxFullDays {
-		from, to = "", ""
-	}
-	if len(in) > 0 {
-		if from == "" {
-			from = localDay(in[0].StartTime)
-		}
-		if to == "" {
-			to = localDay(in[len(in)-1].StartTime)
-		}
-	}
 	out := []Day{}
+	from, to := r.From, r.To
+	var first, last string
+	if len(in) > 0 {
+		first, last = localDay(in[0].StartTime), localDay(in[len(in)-1].StartTime)
+	}
+	if from == "" {
+		from = first
+	}
+	if to == "" {
+		to = last
+	}
 	if from == "" || to == "" {
-		return out
+		return out // open and no entries: no span to list
+	}
+	if spanDays(from, to) > maxFullDays {
+		if len(in) == 0 {
+			return out
+		}
+		from, to = first, last // in already lies within r
 	}
 	start, err1 := time.ParseInLocation(dateLayout, from, time.Local)
 	end, err2 := time.ParseInLocation(dateLayout, to, time.Local)
@@ -342,10 +349,11 @@ func WriteCSV(w io.Writer, entries []*model.Entry) error {
 	return cw.Error()
 }
 
-// safeCell stops a spreadsheet running a cell as a formula: one starting
-// with =, +, -, @, a tab or a carriage return gets a leading apostrophe.
+// safeCell stops a spreadsheet running a cell as a formula: one whose
+// first character, after any spaces, is =, +, -, @, a tab or a carriage
+// return gets a leading apostrophe.
 func safeCell(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+	if t := strings.TrimLeft(s, " "); t != "" && strings.ContainsRune("=+-@\t\r", rune(t[0])) {
 		return "'" + s
 	}
 	return s

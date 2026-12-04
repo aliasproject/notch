@@ -140,6 +140,14 @@ func TestBuild_DaysCoverTheRangeAndOpenSides(t *testing.T) {
 	if year := Build(sample(), Range{"2026-01-01", "2026-12-31"}); len(year.Days) != 365 {
 		t.Errorf("a year's range lists %d days, want all 365", len(year.Days))
 	}
+	for _, r := range []Range{{"", "9999-12-31"}, {"0001-01-01", ""}} {
+		if d := Build(sample(), r).Days; len(d) != 14 || d[0].Date != "2026-11-20" || d[13].Date != "2026-12-03" {
+			t.Errorf("one-sided wide range %+v lists %d days, want the 14 of the entries' span", r, len(d))
+		}
+	}
+	if d := Build(sample(), Range{"", "2026-12-05"}).Days; len(d) != 16 || d[15] != (Day{"2026-12-05", 0}) {
+		t.Errorf("open start, near end: %d days, want 16 ending at an empty 2026-12-05", len(d))
+	}
 	if none := Build(sample(), Range{"2000-01-01", "2001-12-31"}); len(none.Days) != 0 {
 		t.Errorf("wide range with no entries lists %d days, want 0", len(none.Days))
 	}
@@ -174,6 +182,7 @@ func TestWriteCSV_DefusesFormulas(t *testing.T) {
 		"+1":              "'+1",
 		"-2":              "'-2",
 		"@SUM(A1)":        "'@SUM(A1)",
+		"  =1+1":          "'  =1+1",
 		"Hero layout":     "Hero layout",
 		"":                "",
 	} {
