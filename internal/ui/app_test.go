@@ -401,7 +401,7 @@ func TestReportsEntriesView_LongNoteDoesNotOverflow(t *testing.T) {
 		// selected row — both trigger async load commands that must be
 		// executed and fed back through Update for m.rows to populate.
 		var cmd tea.Cmd
-		model, cmd = model.Update(runeKey('4'))
+		model, cmd = model.Update(runeKey('3'))
 		if cmd != nil {
 			model, _ = model.Update(cmd())
 		}
@@ -579,7 +579,7 @@ func TestTabSwitch_ClosesDetails(t *testing.T) {
 		u, _ := m.Update(msg)
 		m = u.(AppModel)
 	}
-	for _, k := range []rune{'1', '2', '3', '4'} {
+	for _, k := range []rune{'1', '2', '3'} {
 		step(runeKey('1'))
 		step(tea.KeyMsg{Type: tea.KeyEnter})
 		if !strings.Contains(plainText(m.View()), "╭─ Entry") {

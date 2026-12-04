@@ -1,38 +1,78 @@
 package views
 
+// The Reports tab (ALI-2618), drawn from the design canvas's "Redesign ·
+// TUI · Reports" board (140×40) and the 90-column board's rules: range
+// chips and the date range, four stat cards, hours by day as block bars,
+// and a table of clients with their projects nested under them. Every
+// number comes from internal/report, the same code behind "notch report",
+// so the tab and the CLI agree for the same range. e exports the range's
+// entries as CSV through report.WriteCSV; enter opens the entries behind
+// the selected row, where e edits one.
+//
+// The drawing lives in reports_view.go and the export in
+// reports_export.go.
+
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/report"
 	"github.com/aliasproject/notch/internal/theme"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-)
-
-// ── Column widths ─────────────────────────────────────────────────────────────
-
-const (
-	rColGutter  = theme.Gutter
-	rColHours   = 12
-	rColEntries = 12
-	rColInv     = 12
-	rColPaid    = 12
-	rColEarned  = 14
 )
 
 type reportsMode int
 
 const (
 	reportsModeView reportsMode = iota
-	reportsModeFilter
+	reportsModeCustom
 	reportsModeEntries
 	reportsModeEditEntry
 )
+
+// reportsPreset is the range chip that's on: one of report.Presets, or a
+// custom range.
+type reportsPreset string
+
+const (
+	reportsPresetToday  reportsPreset = "today"
+	reportsPresetWeek   reportsPreset = "week"
+	reportsPresetMonth  reportsPreset = "month"
+	reportsPresetYear   reportsPreset = "year"
+	reportsPresetAll    reportsPreset = "all"
+	reportsPresetCustom reportsPreset = "custom"
+)
+
+// The custom range modal's focus order: the two dates, then its buttons.
+const (
+	customFieldFrom = iota
+	customFieldTo
+	customFieldApply
+	customFieldCancel
+	customFocusCount
+	customFieldCount = customFieldApply
+)
+
+// rowKey names a table row across reloads: a client, or one of its
+// projects.
+type rowKey struct {
+	client    bool
+	clientID  int64
+	projectID int64 // 0 on a client's row
+}
+
+// reportLine is one row of the table: a client, or one of its projects
+// under it.
+type reportLine struct {
+	rowKey
+	name       string
+	clientName string
+	report.Counts
+}
 
 type ReportsModel struct {
 	db     *db.DB
@@ -40,9 +80,23 @@ type ReportsModel struct {
 	height int
 	mode   reportsMode
 
-	rows   []*model.ReportRow
-	cursor int
-	offset int // index into rows; see clampOffset
+	preset reportsPreset
+	rng    report.Range
+
+	// all is every entry, the running one included, as last loaded; rep is
+	// report.Build's report of it for rng, and lines its table rows.
+	all    []*model.Entry
+	rep    report.Report
+	lines  []reportLine
+	loaded bool
+
+	cursor int // index into lines; rebuild keeps it on the same row
+	offset int // first visible line; see clampOffset
+
+	// open is the row whose entries reportsModeEntries lists, found again
+	// by its IDs after every reload, so the list never slides onto another
+	// row's entries.
+	open rowKey
 
 	entriesCursor int // index into the selected row's entries, in reportsModeEntries; see clampEntriesOffset
 	entriesOffset int // scroll offset within entries; see clampEntriesOffset
@@ -53,68 +107,65 @@ type ReportsModel struct {
 	// editForm.errs.
 	editForm timerForm
 
+	// The custom range modal: its two date inputs, the focused field or
+	// button, and each field's error.
 	fromInput textinput.Model
 	toInput   textinput.Model
-	filterIdx int
+	focusIdx  int
+	errs      fieldErrors
 
-	dateFrom string
-	dateTo   string
-	err      string
+	// now is the clock the presets and the today bar read; nil means
+	// time.Now. Tests set it.
+	now func() time.Time
 }
 
 func NewReports(database *db.DB) ReportsModel {
-	// makeTextInput (not a bare textinput.New()) so these pick up the same
-	// background/prompt/cursor styling and width-safety margin as Timers'
-	// identical filter — see its doc comment and dateFilterInputWidth in
-	// common.go.
-	from := makeTextInput("YYYY-MM-DD", 10, dateFilterInputWidth)
-	to := makeTextInput("YYYY-MM-DD", 10, dateFilterInputWidth)
-
-	// Default: current month
-	now := time.Now()
-	defaultFrom := fmt.Sprintf("%d-%02d-01", now.Year(), now.Month())
-	defaultTo := now.Format("2006-01-02")
-	from.SetValue(defaultFrom)
-	to.SetValue(defaultTo)
-
-	return ReportsModel{
+	m := ReportsModel{
 		db:        database,
-		fromInput: from,
-		toInput:   to,
-		dateFrom:  defaultFrom,
-		dateTo:    defaultTo,
+		fromInput: makeTextInput("YYYY-MM-DD", 10, theme.FieldWidth),
+		toInput:   makeTextInput("YYYY-MM-DD", 10, theme.FieldWidth),
 	}
+	// The tab opens on this month, like "notch report" with no range.
+	m.setPreset(reportsPresetMonth)
+	return m
+}
+
+func (m ReportsModel) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
 }
 
 func (m ReportsModel) Init() tea.Cmd {
 	return m.loadCmd()
 }
 
-// IsBusy returns true when the view is in a mode that should capture all keystrokes.
+// IsBusy reports whether the view captures every key: in the custom range
+// modal (so q and the tab numbers type), the entries list and the edit
+// form.
 func (m ReportsModel) IsBusy() bool {
-	return m.mode == reportsModeFilter || m.mode == reportsModeEntries || m.mode == reportsModeEditEntry
+	return m.mode != reportsModeView
 }
 
-// Help returns the contextual hotkey string for the view's current mode, for
-// display in the app-level hotkey bar (see app.go renderBottomBar).
+// Help returns the contextual hotkeys for the view's current mode, for the
+// app's hotkey line (see app.go renderBottomBar).
 func (m ReportsModel) Help() []Hotkey {
 	switch m.mode {
-	case reportsModeFilter:
-		return []Hotkey{{"tab", "switch"}, {"enter", "apply"}, {"esc", "cancel"}}
+	case reportsModeCustom:
+		return []Hotkey{{"tab", "next"}, {"enter", "apply"}, {"esc", "cancel"}}
 	case reportsModeEntries:
 		return []Hotkey{{"↑ / ↓", "navigate"}, {"e", "edit"}, {"esc", "back"}}
 	case reportsModeEditEntry:
 		return m.editForm.help("Save")
 	default:
 		return []Hotkey{
-			{"↑ / ↓", "navigate"},
-			{"enter", "view entries"},
-			{"f", "filter"},
 			{"t", "today"},
 			{"w", "week"},
 			{"m", "month"},
-			{"y", "year"},
-			{"a", "all"},
+			{"f", "custom"},
+			{"e", "export CSV"},
+			{"↵", "entries"},
 		}
 	}
 }
@@ -122,94 +173,241 @@ func (m ReportsModel) Help() []Hotkey {
 func (m *ReportsModel) SetSize(w, h int) {
 	m.width = w
 	m.height = h
+	m.clampOffset()
 }
 
-// -- messages -----------------------------------------------------------------
+// FieldErrors is how many fields of the open form need fixing, for the
+// app's status line.
+func (m ReportsModel) FieldErrors() int {
+	switch m.mode {
+	case reportsModeEditEntry:
+		return len(m.editForm.errs)
+	case reportsModeCustom:
+		return len(m.errs)
+	}
+	return 0
+}
 
-type reportRowsMsg []*model.ReportRow
+// ── Data ──────────────────────────────────────────────────────────────────────
 
+// reportEntriesMsg carries every entry, the running one included, for the
+// report to build from.
+type reportEntriesMsg []*model.Entry
+
+// loadCmd loads every entry. report.Build keeps only the finished ones in
+// the range, as "notch report" does with the same list.
 func (m ReportsModel) loadCmd() tea.Cmd {
-	from := m.dateFrom
-	to := m.dateTo
+	database := m.db
 	return func() tea.Msg {
-		rows, err := m.db.ReportByProject(from, to)
+		all, err := database.ListEntries(0, "", "", true)
 		if err != nil {
 			return ErrMsg(err.Error())
 		}
-		// ReportByProject only aggregates (SUM/COUNT via GROUP BY) — it
-		// never attaches the underlying entries, so renderEntries' drill-
-		// down had nothing to show no matter which row was selected.
-		// Fetching them eagerly here (rather than lazily per selection)
-		// keeps the report's loading model simple: one command, one
-		// message, and report row counts are small enough (a handful of
-		// client/project combos, typically) that this isn't costly.
-		// includeRunning=false matches ReportByProject's own "e.end_time IS
-		// NOT NULL" filter, so a row's EntryCount/TotalHours always agree
-		// with how many entries actually show here.
-		for _, r := range rows {
-			entries, err := m.db.ListEntries(r.ProjectID, from, to, false)
-			if err != nil {
-				return ErrMsg(err.Error())
-			}
-			r.Entries = entries
-		}
-		return reportRowsMsg(rows)
+		return reportEntriesMsg(all)
 	}
 }
 
-// -- Update -------------------------------------------------------------------
+// rebuild makes the report for the range from the loaded entries, and its
+// table rows: each client, then its projects. The cursor stays on the row
+// it was on, found by its IDs, when that row is still there.
+func (m *ReportsModel) rebuild() {
+	var prev *rowKey
+	if l := m.selectedLine(); l != nil {
+		k := l.rowKey
+		prev = &k
+	}
+	m.rep = report.Build(m.all, m.rng)
+	// A new slice, not lines[:0]: older copies of the model share the old
+	// one.
+	lines := make([]reportLine, 0, len(m.lines))
+	for _, c := range m.rep.Clients {
+		lines = append(lines, reportLine{rowKey: rowKey{client: true, clientID: c.ID}, name: c.Name, clientName: c.Name, Counts: c.Counts})
+		for _, p := range c.Projects {
+			lines = append(lines, reportLine{rowKey: rowKey{clientID: c.ID, projectID: p.ID}, name: p.Name, clientName: c.Name, Counts: p.Counts})
+		}
+	}
+	m.lines = lines
+	if i := m.lineIndex(prev); i >= 0 {
+		m.cursor = i
+	} else if m.cursor >= len(m.lines) {
+		m.cursor = max(0, len(m.lines)-1)
+	}
+	m.clampOffset()
+}
+
+// lineIndex is the index of the row k names, or -1.
+func (m ReportsModel) lineIndex(k *rowKey) int {
+	if k == nil {
+		return -1
+	}
+	for i, l := range m.lines {
+		if l.rowKey == *k {
+			return i
+		}
+	}
+	return -1
+}
+
+// presetRange is the range a preset names as of the clock, or false for a
+// custom range.
+func (m ReportsModel) presetRange() (report.Range, bool) {
+	if m.preset == reportsPresetCustom {
+		return report.Range{}, false
+	}
+	r, err := report.Preset(string(m.preset), m.clock())
+	return r, err == nil
+}
+
+// setPreset switches to a preset range as of now.
+func (m *ReportsModel) setPreset(p reportsPreset) {
+	r, err := report.Preset(string(p), m.clock())
+	if err != nil {
+		return
+	}
+	m.setRange(p, r)
+}
+
+func (m *ReportsModel) setRange(p reportsPreset, r report.Range) {
+	m.preset, m.rng = p, r
+	m.rebuild()
+}
+
+// running is the running entry, if it started in the range: the report
+// leaves it out until it stops, and the view says so.
+func (m ReportsModel) running() *model.Entry {
+	for _, e := range m.all {
+		if e.EndTime == nil && m.rng.Contains(e.StartTime.Local().Format("2006-01-02")) {
+			return e
+		}
+	}
+	return nil
+}
+
+// selectedLine is the table row under the cursor, or nil.
+func (m ReportsModel) selectedLine() *reportLine {
+	if m.cursor < 0 || m.cursor >= len(m.lines) {
+		return nil
+	}
+	return &m.lines[m.cursor]
+}
+
+// lineEntries is the entries behind a row, newest first: the client's or
+// the project's finished entries in the range, the same ones the row
+// counts.
+func (m ReportsModel) lineEntries(l *reportLine) []*model.Entry {
+	if l == nil {
+		return nil
+	}
+	in := report.Entries(m.all, m.rng)
+	var out []*model.Entry
+	for i := len(in) - 1; i >= 0; i-- {
+		e := in[i]
+		if l.client {
+			var cid int64
+			if e.Project != nil {
+				cid = e.Project.ClientID
+			}
+			if cid == l.clientID {
+				out = append(out, e)
+			}
+		} else if e.ProjectID == l.projectID {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// openLine is the row whose entries the entries list shows, or nil when
+// it's gone from the report.
+func (m ReportsModel) openLine() *reportLine {
+	if i := m.lineIndex(&m.open); i >= 0 {
+		return &m.lines[i]
+	}
+	return nil
+}
+
+// selectedEntries is the entries behind the open row.
+func (m ReportsModel) selectedEntries() []*model.Entry {
+	return m.lineEntries(m.openLine())
+}
+
+// selectedEntry is the entry under entriesCursor in the entries list, or
+// nil.
+func (m ReportsModel) selectedEntry() *model.Entry {
+	es := m.selectedEntries()
+	if m.entriesCursor < 0 || m.entriesCursor >= len(es) {
+		return nil
+	}
+	return es[m.entriesCursor]
+}
+
+// entryByID finds a loaded entry. Handling reportsOpenEditMsg uses it: the
+// cursor may have moved during the load, so the form opens on the entry
+// asked for, not on whatever is selected now.
+func (m ReportsModel) entryByID(id int64) *model.Entry {
+	for _, e := range m.all {
+		if e.ID == id {
+			return e
+		}
+	}
+	return nil
+}
+
+// ── Update ────────────────────────────────────────────────────────────────────
 
 type reportsKeyMap struct {
 	Up     key.Binding
 	Down   key.Binding
-	Filter key.Binding
-	Apply  key.Binding
+	Custom key.Binding
+	Enter  key.Binding
 	Edit   key.Binding
+	Export key.Binding
 	Cancel key.Binding
 	Today  key.Binding
 	Week   key.Binding
 	Month  key.Binding
 	Year   key.Binding
 	All    key.Binding
-	Next   key.Binding
-	Prev   key.Binding
 }
 
 var reportsKeys = reportsKeyMap{
 	Up:     key.NewBinding(key.WithKeys("up", "k")),
 	Down:   key.NewBinding(key.WithKeys("down", "j")),
-	Filter: key.NewBinding(key.WithKeys("f")),
-	Apply:  key.NewBinding(key.WithKeys("enter")),
+	Custom: key.NewBinding(key.WithKeys("f")),
+	Enter:  key.NewBinding(key.WithKeys("enter")),
 	Edit:   key.NewBinding(key.WithKeys("e")),
+	Export: key.NewBinding(key.WithKeys("e")),
 	Cancel: key.NewBinding(key.WithKeys("esc")),
 	Today:  key.NewBinding(key.WithKeys("t")),
 	Week:   key.NewBinding(key.WithKeys("w")),
 	Month:  key.NewBinding(key.WithKeys("m")),
 	Year:   key.NewBinding(key.WithKeys("y")),
 	All:    key.NewBinding(key.WithKeys("a")),
-	Next:   key.NewBinding(key.WithKeys("tab")),
-	Prev:   key.NewBinding(key.WithKeys("shift+tab")),
 }
 
 func (m ReportsModel) Update(msg tea.Msg) (ReportsModel, tea.Cmd) {
 	switch msg := msg.(type) {
-
-	case reportRowsMsg:
-		m.rows = []*model.ReportRow(msg)
-		if m.cursor >= len(m.rows) && m.cursor > 0 {
-			m.cursor = len(m.rows) - 1
+	case reportEntriesMsg:
+		var prevEntry int64
+		if e := m.selectedEntry(); e != nil {
+			prevEntry = e.ID
 		}
-		m.clampOffset()
-		m.err = ""
-		return m, nil
+		m.all, m.loaded = []*model.Entry(msg), true
+		// A preset is as of now, so a tab left open past midnight or into
+		// a new month moves on with the clock.
+		if r, ok := m.presetRange(); ok {
+			m.rng = r
+		}
+		m.rebuild()
+		return m.followEntries(prevEntry)
 
 	case reportsOpenEditMsg:
-		return m.handleOpenEditEntry(msg), nil
+		return m.handleOpenEditEntry(msg)
 
 	case tea.KeyMsg:
 		switch m.mode {
-		case reportsModeFilter:
-			return m.updateFilter(msg)
+		case reportsModeCustom:
+			return m.updateCustom(msg)
 		case reportsModeEntries:
 			return m.updateEntries(msg)
 		case reportsModeEditEntry:
@@ -222,6 +420,24 @@ func (m ReportsModel) Update(msg tea.Msg) (ReportsModel, tea.Cmd) {
 }
 
 func (m ReportsModel) updateView(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
+	presets := []struct {
+		k key.Binding
+		p reportsPreset
+	}{
+		{reportsKeys.Today, reportsPresetToday},
+		{reportsKeys.Week, reportsPresetWeek},
+		{reportsKeys.Month, reportsPresetMonth},
+		{reportsKeys.Year, reportsPresetYear},
+		{reportsKeys.All, reportsPresetAll},
+	}
+	for _, p := range presets {
+		if key.Matches(msg, p.k) {
+			m.setPreset(p.p)
+			// Draw from what's loaded now, and reload in case another
+			// process has logged time since.
+			return m, m.loadCmd()
+		}
+	}
 	switch {
 	case key.Matches(msg, reportsKeys.Up):
 		if m.cursor > 0 {
@@ -229,76 +445,133 @@ func (m ReportsModel) updateView(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 			m.clampOffset()
 		}
 	case key.Matches(msg, reportsKeys.Down):
-		if m.cursor < len(m.rows)-1 {
+		if m.cursor < len(m.lines)-1 {
 			m.cursor++
 			m.clampOffset()
 		}
-	case key.Matches(msg, reportsKeys.Apply):
-		// Opens the selected row's full entries view — its own dedicated
-		// screen (matching how editing a timer or filtering by date fully
-		// replaces the view), rather than a capped inline preview
-		// competing with this table for space. See renderEntriesView.
-		if m.cursor >= 0 && m.cursor < len(m.rows) {
+	case key.Matches(msg, reportsKeys.Enter):
+		// The entries behind the row get their own screen, with the
+		// selected entry's details under them; e edits one from there.
+		if l := m.selectedLine(); l != nil {
 			m.mode = reportsModeEntries
-			m.entriesCursor = 0
-			m.entriesOffset = 0
+			m.open = l.rowKey
+			m.entriesCursor, m.entriesOffset = 0, 0
 		}
-	case key.Matches(msg, reportsKeys.Filter):
-		m.mode = reportsModeFilter
-		m.filterIdx = 0
-		m.fromInput.Focus()
-		m.toInput.Blur()
-		return m, textinput.Blink
-	case key.Matches(msg, reportsKeys.Today):
-		today := time.Now().Format("2006-01-02")
-		m.dateFrom = today
-		m.dateTo = today
-		m.fromInput.SetValue(today)
-		m.toInput.SetValue(today)
-		return m, m.loadCmd()
-	case key.Matches(msg, reportsKeys.Week):
-		now := time.Now()
-		weekday := int(now.Weekday())
-		if weekday == 0 {
-			weekday = 7
-		}
-		monday := now.AddDate(0, 0, -(weekday - 1))
-		m.dateFrom = monday.Format("2006-01-02")
-		m.dateTo = now.Format("2006-01-02")
-		m.fromInput.SetValue(m.dateFrom)
-		m.toInput.SetValue(m.dateTo)
-		return m, m.loadCmd()
-	case key.Matches(msg, reportsKeys.Month):
-		now := time.Now()
-		m.dateFrom = fmt.Sprintf("%d-%02d-01", now.Year(), now.Month())
-		m.dateTo = now.Format("2006-01-02")
-		m.fromInput.SetValue(m.dateFrom)
-		m.toInput.SetValue(m.dateTo)
-		return m, m.loadCmd()
-	case key.Matches(msg, reportsKeys.Year):
-		now := time.Now()
-		m.dateFrom = fmt.Sprintf("%d-01-01", now.Year())
-		m.dateTo = now.Format("2006-01-02")
-		m.fromInput.SetValue(m.dateFrom)
-		m.toInput.SetValue(m.dateTo)
-		return m, m.loadCmd()
-	case key.Matches(msg, reportsKeys.All):
-		m.dateFrom = ""
-		m.dateTo = ""
-		m.fromInput.SetValue("")
-		m.toInput.SetValue("")
-		return m, m.loadCmd()
+	case key.Matches(msg, reportsKeys.Custom):
+		return m.openCustom(), textinput.Blink
+	case key.Matches(msg, reportsKeys.Export):
+		return m, m.exportCmd()
 	}
 	return m, nil
 }
 
-// updateEntries handles input while viewing a single row's full entries
-// list (reportsModeEntries): ↑/↓ moves the selection (auto-scrolling to
-// keep it visible, same shape as TimersModel's own list — see
-// clampEntriesOffset), 'e' opens the selected entry for editing, esc goes
-// back to the report table.
+// ── Custom range modal ────────────────────────────────────────────────────────
+
+// openCustom opens the custom range modal on the current range's dates.
+func (m ReportsModel) openCustom() ReportsModel {
+	m.mode = reportsModeCustom
+	m.errs = nil
+	m.fromInput.SetValue(m.rng.From)
+	m.toInput.SetValue(m.rng.To)
+	m.fromInput.CursorEnd()
+	m.toInput.CursorEnd()
+	return m.focusCustom(customFieldFrom)
+}
+
+func (m ReportsModel) focusCustom(idx int) ReportsModel {
+	m.fromInput.Blur()
+	m.toInput.Blur()
+	m.focusIdx = idx
+	switch idx {
+	case customFieldFrom:
+		m.fromInput.Focus()
+	case customFieldTo:
+		m.toInput.Focus()
+	}
+	return m
+}
+
+func (m ReportsModel) updateCustom(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
+	switch {
+	case key.Matches(msg, formKeys.Cancel):
+		m.mode, m.errs = reportsModeView, nil
+		m = m.focusCustom(customFieldFrom)
+		m.fromInput.Blur()
+		return m, nil
+	case key.Matches(msg, formKeys.NextField):
+		return m.focusCustom((m.focusIdx + 1) % customFocusCount), textinput.Blink
+	case key.Matches(msg, formKeys.PrevField):
+		return m.focusCustom((m.focusIdx - 1 + customFocusCount) % customFocusCount), textinput.Blink
+	case key.Matches(msg, formKeys.Submit), msg.String() == " " && m.focusIdx >= customFieldCount:
+		if m.focusIdx == customFieldCancel {
+			m.mode, m.errs = reportsModeView, nil
+			m.fromInput.Blur()
+			m.toInput.Blur()
+			return m, nil
+		}
+		return m.applyCustom()
+	}
+	if m.focusIdx >= customFieldCount {
+		return m, nil
+	}
+	// Typing goes to the focused date, and changing it clears its error.
+	in := &m.fromInput
+	if m.focusIdx == customFieldTo {
+		in = &m.toInput
+	}
+	before := in.Value()
+	var cmd tea.Cmd
+	*in, cmd = in.Update(msg)
+	if in.Value() != before {
+		delete(m.errs, m.focusIdx)
+	}
+	return m, cmd
+}
+
+// Custom range errors, under their fields.
+const (
+	errCustomDate  = "Use a date like 2026-12-03, or leave it blank"
+	errCustomOrder = "The last day can’t be before the first"
+)
+
+// applyCustom checks the two dates and, if they're good, switches to
+// their range. Either can be blank, which leaves that side open.
+func (m ReportsModel) applyCustom() (ReportsModel, tea.Cmd) {
+	from := strings.TrimSpace(m.fromInput.Value())
+	to := strings.TrimSpace(m.toInput.Value())
+	m.errs = fieldErrors{}
+	for idx, v := range map[int]string{customFieldFrom: from, customFieldTo: to} {
+		if _, err := report.ParseRange(v, ""); v != "" && err != nil {
+			m.errs[idx] = errCustomDate
+		}
+	}
+	if len(m.errs) == 0 {
+		r, err := report.ParseRange(from, to)
+		if err != nil {
+			m.errs[customFieldTo] = errCustomOrder
+		} else {
+			m.errs = nil
+			m.mode = reportsModeView
+			m.fromInput.Blur()
+			m.toInput.Blur()
+			m.setRange(reportsPresetCustom, r)
+			return m, m.loadCmd()
+		}
+	}
+	// Focus the first field that needs fixing.
+	for _, idx := range []int{customFieldFrom, customFieldTo} {
+		if _, bad := m.errs[idx]; bad {
+			return m.focusCustom(idx), textinput.Blink
+		}
+	}
+	return m, nil
+}
+
+// ── Entries list ──────────────────────────────────────────────────────────────
+
+// updateEntries handles keys in the entries behind a row: ↑/↓ moves the
+// selection, e edits the selected entry, esc goes back to the report.
 func (m ReportsModel) updateEntries(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
-	r := m.selectedRow()
 	switch {
 	case key.Matches(msg, reportsKeys.Cancel):
 		m.mode = reportsModeView
@@ -308,7 +581,7 @@ func (m ReportsModel) updateEntries(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 			m.clampEntriesOffset()
 		}
 	case key.Matches(msg, reportsKeys.Down):
-		if r != nil && m.entriesCursor < len(r.Entries)-1 {
+		if m.entriesCursor < len(m.selectedEntries())-1 {
 			m.entriesCursor++
 			m.clampEntriesOffset()
 		}
@@ -320,26 +593,62 @@ func (m ReportsModel) updateEntries(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 	return m, nil
 }
 
-// updateEditEntry handles input while editing a single entry
-// (reportsModeEditEntry). Field navigation, dropdowns, and typing all
-// delegate to updateTimerFormFields — the same logic TimersModel's own
-// New/Edit Timer form uses — so only Cancel/Save need handling here.
+// errRowGone is the status line's note when the entries list's row has
+// left the report.
+const errRowGone = "That row has no entries in this range any more"
+
+// followEntries keeps the entries list on its row and entry after a
+// reload: the cursor stays on the entry with ID prevEntry if it's still
+// there. When the row itself has gone (its last entry moved to another
+// project, say), the list closes and the status line says so. An open edit
+// form stays, since it saves by the entry's ID, and closes to the report.
+func (m ReportsModel) followEntries(prevEntry int64) (ReportsModel, tea.Cmd) {
+	if m.mode != reportsModeEntries && m.mode != reportsModeEditEntry {
+		return m, nil
+	}
+	if m.openLine() == nil {
+		if m.mode == reportsModeEntries {
+			m.mode = reportsModeView
+		}
+		return m, ErrCmd(errRowGone)
+	}
+	es := m.selectedEntries()
+	m.entriesCursor = min(m.entriesCursor, max(0, len(es)-1))
+	for i, e := range es {
+		if e.ID == prevEntry {
+			m.entriesCursor = i
+		}
+	}
+	m.clampEntriesOffset()
+	return m, nil
+}
+
+// closeEditEntry leaves the edit form for the entries list, or for the
+// report when the list's row has gone.
+func (m ReportsModel) closeEditEntry() ReportsModel {
+	m.mode = reportsModeEntries
+	if m.openLine() == nil {
+		m.mode = reportsModeView
+	}
+	return m
+}
+
+// updateEditEntry handles keys in the Edit entry form. Field navigation,
+// dropdowns and typing go to updateTimerFormFields, the same logic as the
+// Timers tab's form, so only cancel and save are handled here.
 func (m ReportsModel) updateEditEntry(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 	action, cmd := updateTimerFormFields(&m.editForm, msg)
 	switch action {
 	case formCancel:
-		m.mode = reportsModeEntries
-		return m, nil
+		return m.closeEditEntry(), nil
 	case formSubmit:
 		return m.submitEditEntry(time.Now())
 	}
 	return m, cmd
 }
 
-// submitEditEntry validates the edit form and, if valid, writes the change
-// and reloads this report's rows so the table/entries list reflects it —
-// the Reports-side counterpart to TimersModel.submitForm's edit branch,
-// sharing the same validateTimerForm and submitEdit.
+// submitEditEntry validates the edit form and, if it's good, saves the
+// change and reloads the report, so the table and the entries list show it.
 func (m ReportsModel) submitEditEntry(now time.Time) (ReportsModel, tea.Cmd) {
 	v, errs := validateTimerForm(m.editForm, now)
 	if len(errs) > 0 {
@@ -349,27 +658,22 @@ func (m ReportsModel) submitEditEntry(now time.Time) (ReportsModel, tea.Cmd) {
 	m.editForm.errs = nil
 	closeForm, cmd := m.editForm.submitEdit(m.db, v, m.loadCmd())
 	if closeForm {
-		m.mode = reportsModeEntries
+		m = m.closeEditEntry()
 	}
 	return m, cmd
 }
 
-// reportsOpenEditMsg carries the data needed to populate the edit-entry
-// form for a specific entry. It's a distinct type from Timers'
-// openFormMsg deliberately: app.go broadcasts every non-key tea.Msg to
-// *all* tabs (not just the active one — see its Update comment "Everything
-// else → all tabs"), so reusing openFormMsg here would also pop open the
-// real, currently-inactive Timers tab's own edit form for the same entry.
+// reportsOpenEditMsg carries what the Edit entry form needs for one entry.
+// It's its own type, not Timers' openFormMsg: app.go sends every message
+// that isn't a key to every tab, so an openFormMsg would also open the
+// Timers tab's form behind this one.
 type reportsOpenEditMsg struct {
 	entryID  int64
 	clients  []*model.Client
 	projects []*model.Project
 }
 
-// openEditEntryCmd fetches the clients/projects needed to populate the
-// edit form for entryID — mirrors TimersModel.openFormCmd, but returns
-// reportsOpenEditMsg instead of the shared openFormMsg (see its doc
-// comment for why).
+// openEditEntryCmd loads the clients and projects the edit form offers.
 func (m ReportsModel) openEditEntryCmd(entryID int64) tea.Cmd {
 	return func() tea.Msg {
 		clients, err := m.db.ListClients()
@@ -384,633 +688,16 @@ func (m ReportsModel) openEditEntryCmd(entryID int64) tea.Cmd {
 	}
 }
 
-// handleOpenEditEntry populates m.editForm from the entry named in msg and
-// switches to reportsModeEditEntry — mirrors
-// TimersModel.handleOpenForm's population logic exactly (same field
-// mapping), since it's populating the same kind of form.
-func (m ReportsModel) handleOpenEditEntry(msg reportsOpenEditMsg) ReportsModel {
+// handleOpenEditEntry fills the edit form from the entry msg names and
+// opens it.
+func (m ReportsModel) handleOpenEditEntry(msg reportsOpenEditMsg) (ReportsModel, tea.Cmd) {
 	e := m.entryByID(msg.entryID)
 	if e == nil {
-		m.err = "Entry not found"
-		return m
+		return m, ErrCmd("That entry is gone; it may have been deleted")
 	}
-
 	f := newTimerForm(msg.clients, msg.projects)
 	f.fill(e)
-
 	m.editForm = f
 	m.mode = reportsModeEditEntry
-	return m
-}
-
-func (m ReportsModel) updateFilter(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
-	switch {
-	case key.Matches(msg, reportsKeys.Cancel):
-		m.mode = reportsModeView
-		m.fromInput.Blur()
-		m.toInput.Blur()
-		return m, nil
-
-	case key.Matches(msg, reportsKeys.Apply):
-		m.dateFrom = strings.TrimSpace(m.fromInput.Value())
-		m.dateTo = strings.TrimSpace(m.toInput.Value())
-		m.mode = reportsModeView
-		m.fromInput.Blur()
-		m.toInput.Blur()
-		return m, m.loadCmd()
-
-	case key.Matches(msg, reportsKeys.Next):
-		m.fromInput.Blur()
-		m.toInput.Blur()
-		m.filterIdx = (m.filterIdx + 1) % 2
-		if m.filterIdx == 0 {
-			m.fromInput.Focus()
-		} else {
-			m.toInput.Focus()
-		}
-		return m, textinput.Blink
-
-	case key.Matches(msg, reportsKeys.Prev):
-		m.fromInput.Blur()
-		m.toInput.Blur()
-		m.filterIdx = (m.filterIdx - 1 + 2) % 2
-		if m.filterIdx == 0 {
-			m.fromInput.Focus()
-		} else {
-			m.toInput.Focus()
-		}
-		return m, textinput.Blink
-	}
-
-	// Forward to focused input
-	var cmd tea.Cmd
-	if m.filterIdx == 0 {
-		m.fromInput, cmd = m.fromInput.Update(msg)
-	} else {
-		m.toInput, cmd = m.toInput.Update(msg)
-	}
-	return m, cmd
-}
-
-// -- View ---------------------------------------------------------------------
-
-func (m ReportsModel) View() string {
-	header := m.renderHeader()
-
-	// Filter mode fully replaces the body (matches TimersModel.viewList's
-	// identical branch) rather than showing the filter form above the
-	// table: the table is about to change anyway, so leaving the old rows
-	// visible underneath the form while editing the range just reads as
-	// stale clutter. Consistent with Timers keeps the two date-range
-	// filters — which already share renderDateFilterBar — behaving
-	// identically everywhere they appear.
-	if m.mode == reportsModeFilter {
-		return header + "\n\n" + m.renderFilterBar()
-	}
-
-	// Entries mode also fully replaces the body — see renderEntriesView.
-	if m.mode == reportsModeEntries {
-		return m.renderEntriesView()
-	}
-
-	// Editing an entry does too, sharing TimersModel's own form renderer —
-	// see updateTimerFormFields' doc comment for why the form logic lives
-	// as free functions rather than TimersModel methods.
-	if m.mode == reportsModeEditEntry {
-		w, h := usableWidth(m.width), max(1, m.height-2)
-		return modalOver(m.renderEntriesView(), w, h, m.editForm.view(w, h, "Save"))
-	}
-
-	var sb strings.Builder
-	sb.WriteString(header)
-	sb.WriteString("\n\n")
-
-	if len(m.rows) == 0 {
-		sb.WriteString(StyleMuted.Render("No data for the selected period."))
-		return sb.String()
-	}
-
-	sb.WriteString(m.renderTable())
-	sb.WriteString("\n")
-	sb.WriteString(m.renderTotals())
-
-	return sb.String()
-}
-
-func (m ReportsModel) renderHeader() string {
-	var rangeStr string
-	switch {
-	case m.dateFrom == "" && m.dateTo == "":
-		rangeStr = "All time"
-	case m.dateFrom == m.dateTo && m.dateFrom != "":
-		rangeStr = m.dateFrom
-	default:
-		from := m.dateFrom
-		if from == "" {
-			from = "—"
-		}
-		to := m.dateTo
-		if to == "" {
-			to = "—"
-		}
-		rangeStr = from + "  →  " + to
-	}
-
-	return StyleTitle.Render("Reports") +
-		StyleMuted.Render("  ·  ") +
-		StyleMuted.Render(rangeStr)
-}
-
-func (m ReportsModel) renderFilterBar() string {
-	return renderDateFilterBar(m.fromInput, m.toInput, m.filterIdx)
-}
-
-// selectedRow returns the report row under the table cursor, or nil if
-// rows is empty or the cursor is (transiently) out of bounds.
-func (m ReportsModel) selectedRow() *model.ReportRow {
-	if m.cursor < 0 || m.cursor >= len(m.rows) {
-		return nil
-	}
-	return m.rows[m.cursor]
-}
-
-// selectedEntry returns the entry under entriesCursor within the currently
-// selected report row, or nil if there's no selection or the cursor is
-// (transiently) out of bounds.
-func (m ReportsModel) selectedEntry() *model.Entry {
-	r := m.selectedRow()
-	if r == nil || m.entriesCursor < 0 || m.entriesCursor >= len(r.Entries) {
-		return nil
-	}
-	return r.Entries[m.entriesCursor]
-}
-
-// entryByID searches every loaded row's entries for the one matching id.
-// Used when handling reportsOpenEditMsg: the async DB round-trip to fetch
-// clients/projects for the edit form leaves a gap where the user could in
-// principle have moved the cursor, so this re-finds the entry by ID rather
-// than trusting selectedEntry() still points at the same one.
-func (m ReportsModel) entryByID(id int64) *model.Entry {
-	for _, r := range m.rows {
-		for _, e := range r.Entries {
-			if e.ID == id {
-				return e
-			}
-		}
-	}
-	return nil
-}
-
-// mainColWidths returns the CLIENT and PROJECT column widths so the report
-// table spans the full available content width. The numeric columns stay fixed
-// (each includes its cell padding).
-func (m ReportsModel) mainColWidths() (clientW, projectW int) {
-	avail := usableWidth(m.width)
-	rest := avail - rColGutter - rColHours - rColEntries - rColInv - rColPaid - rColEarned
-	if rest < 0 {
-		rest = 0
-	}
-	clientW = rest / 2
-	projectW = rest - clientW
-	return clientW, projectW
-}
-
-// rowsBudget returns how many report-table rows fit given the current view
-// height, after reserving room for the fixed chrome (header + blank + table
-// header + divider) and the fixed 5-line totals section (divider + totals
-// row + blank + 2-line summary cards — see renderTotals). Doesn't need to
-// reserve room for a row's entries any more — those show in their own full
-// screen now (reportsModeEntries / renderEntriesView), not inline here.
-func (m ReportsModel) rowsBudget() int {
-	// m.height is the column height including its Padding(1, 3), so the
-	// usable content area is m.height - 2. Fixed chrome: header + blank +
-	// table header + divider = 4.
-	budget := m.height - 2 - 4 - 5
-	if budget < 1 {
-		budget = 1
-	}
-	return budget
-}
-
-// clampOffset keeps the cursor's row inside the visible [offset,
-// offset+budget) window, scrolling only when it reaches the edge — mirrors
-// TimersModel.clampOffset (this table has no day-grouping, so it's the
-// simpler flat-list version).
-func (m *ReportsModel) clampOffset() {
-	budget := m.rowsBudget()
-	n := len(m.rows)
-	if n <= budget {
-		m.offset = 0
-		return
-	}
-	if m.cursor < m.offset {
-		m.offset = m.cursor
-	}
-	if m.offset > n-budget {
-		m.offset = n - budget
-	}
-	if m.cursor >= m.offset+budget {
-		m.offset = m.cursor - budget + 1
-	}
-	if m.offset < 0 {
-		m.offset = 0
-	}
-}
-
-func (m ReportsModel) renderTable() string {
-	clientW, projectW := m.mainColWidths()
-	totalW := usableWidth(m.width)
-
-	hdr := RowPrefix(false) +
-		StyleTableHeader.Width(clientW).Render(truncate("Client", clientW-2)) +
-		StyleTableHeader.Width(projectW).Render(truncate("Project", projectW-2)) +
-		StyleTableHeader.Width(rColHours).Align(lipgloss.Right).Render("Hours") +
-		StyleTableHeader.Width(rColEntries).Align(lipgloss.Right).Render("Entries") +
-		StyleTableHeader.Width(rColInv).Align(lipgloss.Right).Render("Invoiced") +
-		StyleTableHeader.Width(rColPaid).Align(lipgloss.Right).Render("Paid") +
-		StyleTableHeader.Width(rColEarned).Align(lipgloss.Right).Render("Earned")
-
-	m.clampOffset()
-	budget := m.rowsBudget()
-	start := m.offset
-	if start < 0 {
-		start = 0
-	}
-	end := start + budget
-	if end > len(m.rows) {
-		end = len(m.rows)
-	}
-	visible := m.rows[start:end]
-
-	// divider doubles as a scroll indicator (▲ = more above, ▼ = more
-	// below), matching TimersModel.viewList's identical convention.
-	runes := []rune(strings.Repeat("─", totalW))
-	if start > 0 {
-		runes[0] = '▲'
-	}
-	if end < len(m.rows) {
-		runes[len(runes)-1] = '▼'
-	}
-	divider := StyleTableDiv.Render(string(runes))
-
-	var rows []string
-	rows = append(rows, hdr, divider)
-	for i, r := range visible {
-		idx := start + i
-		rows = append(rows, m.renderRow(r, idx == m.cursor))
-	}
-
-	return strings.Join(rows, "\n")
-}
-
-func (m ReportsModel) renderRow(r *model.ReportRow, selected bool) string {
-	prefix := RowPrefix(selected)
-	clientW, projectW := m.mainColWidths()
-
-	hoursStr := fmt.Sprintf("%.2fh", r.TotalHours)
-	entriesStr := fmt.Sprintf("%d", r.EntryCount)
-	invStr := fmt.Sprintf("%d/%d", r.Invoiced, r.EntryCount)
-	paidStr := fmt.Sprintf("%d/%d", r.Paid, r.EntryCount)
-	earnedStr := fmt.Sprintf("$%.2f", r.Earnings)
-
-	var base lipgloss.Style
-	if selected {
-		base = StyleTableRowSel
-	} else {
-		base = StyleTableRow
-	}
-
-	// colour-coded sub-columns only when not selected
-	earnedStyle := base
-	invStyle := base
-	paidStyle := base
-	hoursStyle := base
-
-	if !selected {
-		// Based on StyleTableRow (not a bare lipgloss.NewStyle()) so these
-		// color-coded cells keep the same Padding(0, 1) as the header and the
-		// selected-row style — otherwise their text starts one column left of
-		// where the column header sits.
-		hoursStyle = StyleTableRow.Foreground(cHighlight)
-		if r.Earnings > 0 {
-			earnedStyle = StyleTableRow.Foreground(cGreen)
-		} else {
-			earnedStyle = StyleTableRow.Foreground(cDim)
-		}
-		switch {
-		case r.Invoiced == r.EntryCount && r.EntryCount > 0:
-			invStyle = StyleTableRow.Foreground(cAccent)
-		case r.Invoiced > 0:
-			invStyle = StyleTableRow.Foreground(cAmber)
-		default:
-			invStyle = StyleTableRow.Foreground(cDim)
-		}
-		switch {
-		case r.Paid == r.EntryCount && r.EntryCount > 0:
-			paidStyle = StyleTableRow.Foreground(cGreen)
-		case r.Paid > 0:
-			paidStyle = StyleTableRow.Foreground(cAmber)
-		default:
-			paidStyle = StyleTableRow.Foreground(cDim)
-		}
-	}
-
-	return prefix +
-		base.Width(clientW).Render(truncate(r.ClientName, clientW-3)) +
-		base.Width(projectW).Render(truncate(r.ProjectName, projectW-3)) +
-		hoursStyle.Width(rColHours).Align(lipgloss.Right).Render(hoursStr) +
-		base.Width(rColEntries).Align(lipgloss.Right).Render(entriesStr) +
-		invStyle.Width(rColInv).Align(lipgloss.Right).Render(invStr) +
-		paidStyle.Width(rColPaid).Align(lipgloss.Right).Render(paidStr) +
-		earnedStyle.Width(rColEarned).Align(lipgloss.Right).Render(earnedStr)
-}
-
-func (m ReportsModel) renderTotals() string {
-	var totalHours, totalEarnings float64
-	var totalEntries, totalInvoiced, totalPaid int
-	for _, r := range m.rows {
-		totalHours += r.TotalHours
-		totalEarnings += r.Earnings
-		totalEntries += r.EntryCount
-		totalInvoiced += r.Invoiced
-		totalPaid += r.Paid
-	}
-
-	clientW, projectW := m.mainColWidths()
-	totalW := usableWidth(m.width)
-	divider := StyleTableDiv.Render(strings.Repeat("─", totalW))
-
-	totals := RowPrefix(false) +
-		StyleTableHeader.Width(clientW+projectW).Render(truncate("TOTALS", clientW+projectW-2)) +
-		StyleTableHeader.Copy().Foreground(cHighlight).Width(rColHours).Align(lipgloss.Right).Render(fmt.Sprintf("%.2fh", totalHours)) +
-		StyleTableHeader.Width(rColEntries).Align(lipgloss.Right).Render(fmt.Sprintf("%d", totalEntries)) +
-		StyleTableHeader.Width(rColInv).Align(lipgloss.Right).Render(fmt.Sprintf("%d/%d", totalInvoiced, totalEntries)) +
-		StyleTableHeader.Width(rColPaid).Align(lipgloss.Right).Render(fmt.Sprintf("%d/%d", totalPaid, totalEntries)) +
-		StyleTableHeader.Copy().Foreground(cGreen).Width(rColEarned).Align(lipgloss.Right).Render(fmt.Sprintf("$%.2f", totalEarnings))
-
-	cards := m.renderSummaryCards(totalHours, totalEarnings, totalEntries, totalInvoiced, totalPaid)
-
-	// Plain "\n" join, not lipgloss.JoinVertical — see padCellToTwoLines in
-	// common.go for why: JoinVertical would pad the narrower `cards` line(s) to
-	// the divider's width using unstyled spaces, punching a hole to their right.
-	return divider + "\n" + totals + "\n\n" + cards
-}
-
-func (m ReportsModel) renderSummaryCards(hours, earned float64, entries, invoiced, paid int) string {
-	outstanding := earned
-	for _, r := range m.rows {
-		if r.Paid == r.EntryCount && r.EntryCount > 0 {
-			outstanding -= r.Earnings
-		}
-	}
-	unpaidEntries := entries - paid
-
-	card := func(label, value string, vs lipgloss.Style, withBorder bool) string {
-		// The box style itself carries Background(cBg): lipgloss's own Padding
-		// fill (and the fill it adds to left-align the shorter of label/value)
-		// respects the style's background, unlike lipgloss.JoinVertical's raw
-		// unstyled padding — see padCellToTwoLines in common.go. Margin is a
-		// *separate* property in lipgloss (MarginBackground, distinct from
-		// Background) and defaults to no color at all, so MarginRight needs its
-		// own explicit background or the gap between cards shows the terminal's
-		// default background instead of cBg.
-		return lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder(), false, false, false, withBorder).
-			BorderForeground(cBorder).
-			BorderBackground(cBg).
-			Background(cBg).
-			PaddingLeft(2).
-			MarginRight(4).
-			MarginBackground(cBg).
-			Render(StyleMuted.Render(label) + "\n" + vs.Bold(true).Background(cBg).Render(value))
-	}
-
-	uninvStyle := StyleDanger
-	if unpaidEntries == 0 {
-		uninvStyle = StyleSuccess
-	}
-
-	return lipgloss.JoinHorizontal(lipgloss.Top,
-		// No left border on the first card — there's nothing to its left to
-		// separate it from, so the bar just looked like a stray leading rule.
-		card("Total Hours", fmt.Sprintf("%.2f h", hours), lipgloss.NewStyle().Foreground(cHighlight), false),
-		card("Total Earned", fmt.Sprintf("$%.2f", earned), StyleSuccess, true),
-		card("Outstanding", fmt.Sprintf("$%.2f", outstanding), StyleWarning, true),
-		card("Uninvoiced", fmt.Sprintf("%d entries", unpaidEntries), uninvStyle, true),
-	)
-}
-
-// entryCols returns the column widths for both renderEntriesView's table and
-// its scroll-budget math, so the two can't drift apart. TASK expands to fill
-// whatever's left.
-func (m ReportsModel) entryCols() (date, task, dur, earned, status int) {
-	date, dur, earned, status = 14, 12, 12, 12
-	// theme.Gutter = RowPrefix's width. Regression note: this used to subtract
-	// a hardcoded 8 here (a stale guess at the status column's width, from
-	// before it was widened to 12 to match the other fixed columns) instead
-	// of the actual `status` value — every row rendered 4 columns wider
-	// than totalW as a result. Since app.go's outer column wraps the whole
-	// view in Width(cw), and lipgloss word-wraps (never truncates) content
-	// wider than that, every entry row silently wrapped onto an extra
-	// line — doubling the effective table height and overflowing well past
-	// entriesRowsBudget, which pushed the header (and everything above the
-	// overflow) off the top of the screen.
-	task = usableWidth(m.width) - (theme.Gutter + date + dur + earned + status)
-	if task < 20 {
-		// Narrow terminal: tighten the fixed columns to their widest
-		// content ("Sep 10, 2026", "12:34:56", "$1234.56", "invoiced")
-		// before squeezing TASK. Flooring TASK at 20 without doing this
-		// made the row wider than the outer column at widths under ~80,
-		// so every header and entry row wrapped onto a second line.
-		date, dur, earned, status = 13, 10, 10, 9
-		task = usableWidth(m.width) - (theme.Gutter + date + dur + earned + status)
-		if task < 8 {
-			task = 8
-		}
-	}
-	return date, task, dur, earned, status
-}
-
-// renderEntryDetail shows the currently selected entry's Started/End time,
-// Notes (if any), and billing status — mirrors TimersModel.renderDetail
-// (including reusing invoiceLabel) so the two views' detail panes look and
-// behave identically.
-func (m ReportsModel) renderEntryDetail(e *model.Entry) string {
-	started := e.StartTime.Local().Format("Jan 2, 2006  3:04 PM")
-	dateLine := StyleMuted.Render("Started  ") + StyleTableRow.Render(started)
-	if e.EndTime != nil {
-		dateLine += StyleMuted.Render("  –  ") + StyleTableRow.Render(e.EndTime.Local().Format("3:04 PM"))
-	}
-
-	notesLine := StyleMuted.Render(noteDetailLabel) + formatNoteDetail(e.Notes, usableWidth(m.width))
-	statusLine := StyleMuted.Render("Status   ") + invoiceLabel(e)
-	return strings.Join([]string{dateLine, notesLine, statusLine}, "\n")
-}
-
-// entriesRowsBudget returns how many entry rows fit in the full entries
-// view: header + blank + table header + divider + blank before the detail
-// pane = 5 fixed lines, plus the detail pane's own fixed height (see
-// entryDetailLines — mirrors TimersModel.rowsBudget's identical dependency
-// on its own detail pane).
-func (m ReportsModel) entriesRowsBudget() int {
-	detailLines := 1
-	if m.selectedEntry() != nil {
-		detailLines = entryDetailLines
-	}
-	budget := m.height - 2 - 5 - detailLines
-	if budget < 1 {
-		budget = 1
-	}
-	return budget
-}
-
-// clampEntriesOffset keeps entriesCursor's row inside the visible [offset,
-// offset+budget) window of the selected row's entries, scrolling only when
-// it reaches the edge — mirrors TimersModel.clampOffset (this list has no
-// day-grouping, so it's the simpler flat-list version).
-func (m *ReportsModel) clampEntriesOffset() {
-	r := m.selectedRow()
-	if r == nil {
-		m.entriesOffset = 0
-		return
-	}
-	n := len(r.Entries)
-	budget := m.entriesRowsBudget()
-	if n <= budget {
-		m.entriesOffset = 0
-		return
-	}
-	if m.entriesCursor < m.entriesOffset {
-		m.entriesOffset = m.entriesCursor
-	}
-	if m.entriesOffset > n-budget {
-		m.entriesOffset = n - budget
-	}
-	if m.entriesCursor >= m.entriesOffset+budget {
-		m.entriesOffset = m.entriesCursor - budget + 1
-	}
-	if m.entriesOffset < 0 {
-		m.entriesOffset = 0
-	}
-}
-
-// renderEntriesView shows the full, scrollable list of entries for the
-// currently selected report row — its own dedicated screen (see
-// reportsModeEntries) rather than a capped inline preview competing with
-// the report table for space, so a client/project with many logged
-// sessions is fully browsable, not truncated with a "… and N more" note.
-// The selected entry's Started/End/Notes/Status show in a detail pane
-// below the table, mirroring TimersModel.viewList's identical layout.
-func (m ReportsModel) renderEntriesView() string {
-	r := m.selectedRow()
-	if r == nil {
-		return m.renderHeader()
-	}
-
-	header := StyleTitle.Render(r.ClientName+" › "+r.ProjectName) +
-		StyleMuted.Render("  ·  ") +
-		StyleMuted.Render(fmt.Sprintf("%.2fh billed  ·  $%.2f", r.TotalHours, r.Earnings))
-
-	if len(r.Entries) == 0 {
-		return header + "\n\n" + StyleMuted.Render("No entries for this period.")
-	}
-
-	eColDate, eColTask, eColDur, eColEarned, eColStatus := m.entryCols()
-	totalW := usableWidth(m.width)
-
-	hdr := RowPrefix(false) +
-		StyleTableHeader.Width(eColDate).Render("Date") +
-		StyleTableHeader.Width(eColTask).Render("Task") +
-		StyleTableHeader.Width(eColDur).Align(lipgloss.Right).Render("Duration") +
-		StyleTableHeader.Width(eColEarned).Align(lipgloss.Right).Render("Earned") +
-		StyleTableHeader.Width(eColStatus).Render("Status")
-
-	m.clampEntriesOffset()
-	budget := m.entriesRowsBudget()
-	start := m.entriesOffset
-	if start < 0 {
-		start = 0
-	}
-	end := start + budget
-	if end > len(r.Entries) {
-		end = len(r.Entries)
-	}
-	visible := r.Entries[start:end]
-
-	// divider doubles as a scroll indicator (▲ = more above, ▼ = more
-	// below), matching renderTable's identical convention.
-	runes := []rune(strings.Repeat("─", totalW))
-	if start > 0 {
-		runes[0] = '▲'
-	}
-	if end < len(r.Entries) {
-		runes[len(runes)-1] = '▼'
-	}
-	divider := StyleTableDiv.Render(string(runes))
-
-	rows := []string{hdr, divider}
-	for i, e := range visible {
-		idx := start + i
-		sel := idx == m.entriesCursor
-
-		base := StyleTableRow
-		if sel {
-			base = StyleTableRowSel
-		}
-
-		date := e.StartTime.Local().Format("Jan 2, 2006")
-		task := truncate(e.Task, eColTask-3)
-		dur := model.FormatDuration(e.Duration())
-
-		var earnedStr string
-		if r.HourlyRate > 0 {
-			earnedStr = fmt.Sprintf("$%.2f", e.Earnings(r.HourlyRate))
-		} else {
-			earnedStr = "—"
-		}
-
-		// rowBg mirrors `base`'s own background (cBgAlt when selected, cBg
-		// otherwise) so the status cell below — which needs its own fixed
-		// foreground independent of `base` — still completes the selected
-		// row's tint instead of leaving a plain-cBg gap in it.
-		rowBg := cBg
-		if sel {
-			rowBg = cBgAlt
-		}
-		var statusStr string
-		switch {
-		case e.Paid:
-			statusStr = StyleSuccess.Background(rowBg).Width(eColStatus).Render("paid")
-		case e.Invoiced:
-			statusStr = StyleAccent.Background(rowBg).Width(eColStatus).Render("invoiced")
-		default:
-			statusStr = StyleMuted.Background(rowBg).Width(eColStatus).Render("pending")
-		}
-
-		row := RowPrefix(sel) +
-			base.Width(eColDate).Render(date) +
-			base.Width(eColTask).Render(task) +
-			base.Width(eColDur).Align(lipgloss.Right).Render(dur) +
-			base.Width(eColEarned).Align(lipgloss.Right).Render(earnedStr) +
-			statusStr
-
-		rows = append(rows, row)
-	}
-
-	tableStr := strings.Join(rows, "\n")
-	detail := ""
-	if e := m.selectedEntry(); e != nil {
-		detail = m.renderEntryDetail(e)
-	}
-
-	return header + "\n\n" + tableStr + "\n\n" + detail
-}
-
-// FieldErrors is how many fields of the Edit entry form need fixing, for
-// the app's status line.
-func (m ReportsModel) FieldErrors() int {
-	if m.mode == reportsModeEditEntry {
-		return len(m.editForm.errs)
-	}
-	return 0
+	return m, nil
 }
