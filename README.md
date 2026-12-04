@@ -103,13 +103,15 @@ notch stop                                                            # stop wha
 
 notch edit [--id <n>] [--task "t"] [--client-name c] [--project-name p] [--notes "n"] [--start t] [--end t]  # one entry (default: the running one)
 notch edit --from-project <id> --from-task "t" [--task "new"] [--client-name c] [--project-name p]       # every entry of one task
+notch edit --id <n> --invoiced [--paid] [-json]             # mark one entry invoiced (and paid); -json prints the entry
+notch edit --from-project <id> --from-task "t" --paid [-json] # mark a whole task paid; -json prints its entries
 
 notch delete                                 # discard the running entry
 notch delete --id <n>                        # delete one entry
 notch delete --project <id> --task "t"       # delete every entry of one task, the running one included
 ```
 
-`summary` counts finished entries only, clipped to local day and week boundaries, so a status bar can add the running entry's elapsed time itself and tick locally (clipping it to local midnight and to Monday if it started before them). `edit --start/--end` take RFC3339 or local `YYYY-MM-DD HH:MM`, with the same rules as the TUI's edit form (the end can't be before the start), and neither can be in the future; `--notes ""` clears notes. A whole-task `edit` renames and/or moves the task, merging it into an existing one if the result matches. `delete` doesn't prompt: callers confirm first. Edits and deletes that match nothing exit non-zero.
+`summary` counts finished entries only, clipped to local day and week boundaries, so a status bar can add the running entry's elapsed time itself and tick locally (clipping it to local midnight and to Monday if it started before them). `edit --start/--end` take RFC3339 or local `YYYY-MM-DD HH:MM`, with the same rules as the TUI's edit form (the end can't be before the start), and neither can be in the future; `--notes ""` clears notes. A whole-task `edit` renames and/or moves the task, merging it into an existing one if the result matches. `--invoiced` and `--paid` take `=true` or `=false` (write the `=`: `--invoiced false` is rejected) and follow the TUI's rules: an entry is paid only once it's invoiced, so `--paid` on an uninvoiced entry fails unless you pass `--invoiced` too; `--invoiced=false` also clears paid; and a running timer can't be invoiced or paid unless the same edit gives it an `--end`. A rejected edit changes nothing, on one entry or a whole task. The one exception is a timer that another process starts in the task mid-edit, which can leave behind a client or project created by `--client-name` or `--project-name`. A whole-task `edit -json` lists every entry of the resulting task, including any it merged into. `delete` doesn't prompt: callers confirm first. Edits and deletes that match nothing exit non-zero.
 
 `start` always stops any currently-running entry first, the same as the TUI does — only one timer runs at a time. `--notes` is CLI-only: the TUI's own new-timer form has a Notes field, but doesn't actually persist it for a brand-new entry (only when editing an existing one) — `start --notes` does persist it, via an update right after the entry is created.
 

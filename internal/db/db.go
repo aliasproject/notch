@@ -304,12 +304,7 @@ func (d *DB) DeleteTaskEntries(projectID int64, task string) (int64, error) {
 // and returns how many entries changed. If the target pairing already
 // has entries, the two simply merge into one ListRecentTasks row.
 func (d *DB) UpdateTaskEntries(fromProjectID int64, fromTask string, toProjectID int64, toTask string) (int64, error) {
-	res, err := d.sql.Exec(`UPDATE entries SET project_id=?, task=? WHERE project_id=? AND task=?`,
-		toProjectID, toTask, fromProjectID, fromTask)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return d.EditTaskEntries(fromProjectID, fromTask, toProjectID, toTask, nil, nil)
 }
 
 func (d *DB) GetRunningEntry() (*model.Entry, error) {
@@ -404,6 +399,65 @@ func (d *DB) SetEntryInvoiced(id int64, invoiced bool) error {
 func (d *DB) SetEntryPaid(id int64, paid bool) error {
 	_, err := d.sql.Exec(`UPDATE entries SET paid=? WHERE id=? AND invoiced=1`, boolToInt(paid), id)
 	return err
+}
+
+// EditTaskEntries edits every entry of one (project, task) pairing in one
+// transaction: invoiced and/or paid first (nil leaves a field as it is,
+// with model.ApplyBilling's rules for each entry), then a rename or move
+// to (toProjectID, toTask), merging into that pairing if it already has
+// entries. If any entry breaks a rule, nothing changes and the error is
+// model.ErrPaidNotInvoiced or model.ErrRunningBilled. It returns how many
+// entries the pairing had.
+func (d *DB) EditTaskEntries(fromProjectID int64, fromTask string, toProjectID int64, toTask string, invoiced, paid *bool) (int64, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`SELECT id, end_time IS NULL, invoiced, paid FROM entries WHERE project_id=? AND task=?`, fromProjectID, fromTask)
+	if err != nil {
+		return 0, err
+	}
+	var entries []*model.Entry
+	for rows.Next() {
+		e := &model.Entry{}
+		var running bool
+		if err := rows.Scan(&e.ID, &running, &e.Invoiced, &e.Paid); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if !running {
+			end := time.Time{}
+			e.EndTime = &end
+		}
+		entries = append(entries, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(entries) == 0 {
+		return 0, nil
+	}
+
+	if invoiced != nil || paid != nil {
+		for _, e := range entries {
+			if err := model.ApplyBilling(e, invoiced, paid); err != nil {
+				return 0, err
+			}
+			if _, err := tx.Exec(`UPDATE entries SET invoiced=?, paid=? WHERE id=?`, boolToInt(e.Invoiced), boolToInt(e.Paid), e.ID); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if toProjectID != fromProjectID || toTask != fromTask {
+		if _, err := tx.Exec(`UPDATE entries SET project_id=?, task=? WHERE project_id=? AND task=?`,
+			toProjectID, toTask, fromProjectID, fromTask); err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(entries)), tx.Commit()
 }
 
 // -- Reports ------------------------------------------------------------------

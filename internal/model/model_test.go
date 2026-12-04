@@ -90,3 +90,42 @@ func TestParseEditTime(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyBilling(t *testing.T) {
+	yes, no := true, false
+	ended := time.Now()
+	type state struct{ inv, paid bool }
+	cases := []struct {
+		name      string
+		running   bool
+		from      state
+		inv, paid *bool
+		want      state
+		wantErr   error
+	}{
+		{"invoice", false, state{}, &yes, nil, state{true, false}, nil},
+		{"invoice and pay at once", false, state{}, &yes, &yes, state{true, true}, nil},
+		{"pay an invoiced entry", false, state{true, false}, nil, &yes, state{true, true}, nil},
+		{"pay before invoicing", false, state{}, nil, &yes, state{}, ErrPaidNotInvoiced},
+		{"un-invoice and pay", false, state{true, true}, &no, &yes, state{true, true}, ErrPaidNotInvoiced},
+		{"un-invoice clears paid", false, state{true, true}, &no, nil, state{}, nil},
+		{"clear paid", false, state{true, true}, nil, &no, state{true, false}, nil},
+		{"nothing given", false, state{true, true}, nil, nil, state{true, true}, nil},
+		{"invoice a running entry", true, state{}, &yes, nil, state{}, ErrRunningBilled},
+		{"un-invoice a running entry", true, state{true, false}, &no, nil, state{true, false}, ErrRunningBilled},
+		{"re-invoice an invoiced running entry", true, state{true, false}, &yes, nil, state{true, false}, nil},
+	}
+	for _, c := range cases {
+		e := &Entry{Invoiced: c.from.inv, Paid: c.from.paid}
+		if !c.running {
+			e.EndTime = &ended
+		}
+		err := ApplyBilling(e, c.inv, c.paid)
+		if err != c.wantErr {
+			t.Errorf("%s: err = %v, want %v", c.name, err, c.wantErr)
+		}
+		if got := (state{e.Invoiced, e.Paid}); got != c.want {
+			t.Errorf("%s: state = %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
