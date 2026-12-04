@@ -76,7 +76,7 @@ func minuteAgo(d time.Duration) time.Time {
 
 func TestStart_PastTimes(t *testing.T) {
 	path := emptyDB(t)
-	mustCLI(t, path, "start", "--task", "Running @Acme")
+	mustCLI(t, path, "start", "--task", "Running @Acme", "--start", minuteAgo(90*time.Minute).Format(time.RFC3339))
 
 	from, to := minuteAgo(3*time.Hour), minuteAgo(2*time.Hour)
 	mustCLI(t, path, "start", "--task", "Logged @Acme/Web", "--notes", "kickoff",
@@ -104,7 +104,8 @@ func TestStart_PastTimes(t *testing.T) {
 		t.Errorf("logged start %s, want %s", logged.StartTime, from.Format(time.RFC3339))
 	}
 
-	// --start alone: a timer that began then, which stops the other one.
+	// --start alone: a timer that began then. The running one stops at
+	// that time, so no time is counted twice.
 	began := minuteAgo(45 * time.Minute)
 	mustCLI(t, path, "start", "--task", "Late start", "--start", began.Format(time.RFC3339))
 	for _, e := range startEntries(t, path) {
@@ -114,10 +115,20 @@ func TestStart_PastTimes(t *testing.T) {
 				t.Errorf("late start %+v: want running since %s", e, began.Format(time.RFC3339))
 			}
 		case "Running":
-			if e.EndTime == "" {
-				t.Error("--start alone left the earlier timer running")
+			if end, _ := time.Parse(time.RFC3339, e.EndTime); !end.Equal(began) {
+				t.Errorf("earlier timer ended %q, want at the new start %s", e.EndTime, began.Format(time.RFC3339))
 			}
 		}
+	}
+
+	// Before the running timer's own start: refused, nothing changes.
+	failCLI(t, path, "running timer started after", "start", "--task", "Too early @Newco",
+		"--start", minuteAgo(time.Hour).Format(time.RFC3339))
+	if out := mustCLI(t, path, "clients"); strings.Contains(out, "Newco") {
+		t.Errorf("a refused start created its client:\n%s", out)
+	}
+	if n := len(startEntries(t, path)); n != 3 {
+		t.Errorf("%d entries after a refused start, want 3", n)
 	}
 }
 

@@ -399,7 +399,8 @@ func runEntries(args []string) {
 // knows the project never has a "@name" in a task read as a placement.
 //
 // --start logs time after the fact: alone, it starts a timer that began
-// then; with --end, it records a finished entry and leaves any running
+// then, and the running timer stops at that time (so none is counted
+// twice; a start before the running timer's is refused); with --end, it records a finished entry and leaves any running
 // timer alone. Both take edit's formats and rules: neither in the
 // future, the end not before the start. They're checked before anything
 // is written, so a bad time creates no client or project either.
@@ -434,6 +435,18 @@ func runStart(args []string) {
 	database := openDBOrExit()
 	defer database.Close()
 
+	// Checked again in AddEntry; here first, so a refused start creates no
+	// client or project either.
+	if end == nil {
+		running, err := database.GetRunningEntry()
+		if err != nil {
+			exitf("error reading the running timer: %v", err)
+		}
+		if running != nil && running.StartTime.After(start) {
+			exitf("error: --start: %v", db.ErrRunningStartedLater)
+		}
+	}
+
 	var resolvedProjectID int64
 	if *projectID <= 0 && *clientName == "" && *projectName == "" {
 		resolvedProjectID, err = database.EnsureUncategorizedProject()
@@ -454,7 +467,9 @@ func runStart(args []string) {
 	}
 
 	// A running timer stops any other in the same write (see AddEntry).
-	if _, err := database.AddEntry(resolvedProjectID, taskText, *notes, start, end); err != nil {
+	if _, err := database.AddEntry(resolvedProjectID, taskText, *notes, start, end); errors.Is(err, db.ErrRunningStartedLater) {
+		exitf("error: --start: %v", err)
+	} else if err != nil {
 		fmt.Fprintf(os.Stderr, "error starting entry: %v\n", err)
 		os.Exit(1)
 	}

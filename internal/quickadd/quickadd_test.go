@@ -19,6 +19,8 @@ func TestParse(t *testing.T) {
 		"Tab\t@Acme":                  {"Tab", "Acme", ""},
 		"Unicode café @Société/Café":  {"Unicode café", "Société", "Café"},
 		"Empty project @Acme/":        {"Empty project", "Acme", ""},
+		"Double slash @Acme//Web":     {"Double slash", "Acme", "Web"},
+		"Only slashes @Acme/ /":       {"Only slashes", "Acme", ""},
 		"":                            {"", "", ""},
 		"Plain task":                  {"Plain task", "", ""},
 	} {

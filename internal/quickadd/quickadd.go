@@ -24,7 +24,8 @@ func (t Text) Placed() bool { return t.Client != "" }
 
 // Parse splits s at its last placement marker: an "@" at the start or
 // after a space, followed by a client name. Everything after the marker
-// is the placement, split into client and project at the first "/". So
+// is the placement, split into client and project at the first "/" (with
+// spaces and stray slashes trimmed from the project's ends). So
 // the placement goes last, an "@" inside a word ("bob@example.com") is
 // part of the task, and a client whose name holds a "/" can't be named
 // this way. Text with no marker is all task.
@@ -37,7 +38,7 @@ func Parse(s string) Text {
 	return Text{
 		Task:    strings.TrimSpace(s[:at]),
 		Client:  strings.TrimSpace(client),
-		Project: strings.TrimSpace(project),
+		Project: strings.Trim(project, " /"),
 	}
 }
 
