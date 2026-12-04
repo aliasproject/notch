@@ -53,6 +53,7 @@ func holdWriteLock(t *testing.T, a *DB, d time.Duration) <-chan error {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(`INSERT INTO clients (name, hourly_rate) VALUES ('Holder', 0)`); err != nil {
+		tx.Rollback()
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

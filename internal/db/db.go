@@ -81,7 +81,9 @@ const BusyTimeout = 5 * time.Second
 //   - _txlock=immediate: Begin takes the write lock up front. A deferred
 //     transaction that reads and then writes can't wait for the lock
 //     (SQLite returns SQLITE_BUSY at once if another process wrote since
-//     the read), and every transaction here writes.
+//     the read). Every transaction here is short and meant to write;
+//     a checked delete that refuses (it would remove entries) holds the
+//     lock only for its few reads.
 var connParams = fmt.Sprintf(
 	"_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate",
 	BusyTimeout.Milliseconds())
@@ -91,7 +93,7 @@ func Open(path string) (*DB, error) {
 	// The driver splits the path from its parameters at the first "?", as
 	// it always has, so a path holding one can't be opened.
 	if strings.Contains(path, "?") {
-		return nil, fmt.Errorf("open db: path %q contains a \"?\"", path)
+		return nil, fmt.Errorf("open db: path %q contains a \"?\" (set NOTCH_DB to a path without one)", path)
 	}
 	sqldb, err := sql.Open("sqlite", path+"?"+connParams)
 	if err != nil {
@@ -103,6 +105,7 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
 	if _, err := sqldb.Exec(schema); err != nil {
+		sqldb.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
 	return &DB{sql: sqldb, path: path}, nil
