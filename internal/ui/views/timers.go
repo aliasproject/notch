@@ -2,6 +2,7 @@ package views
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -76,6 +77,7 @@ type TimersModel struct {
 	height   int
 	mode     timersMode
 	entries  []*model.Entry // all entries, as loaded from the DB
+	loaded   bool           // a load has succeeded (see firstRun)
 	filtered []*model.Entry // entries within [dateFrom, dateTo]; see recomputeFiltered
 	cursor   int            // index into filtered
 	offset   int            // index into buildLines() output; see clampOffset
@@ -361,8 +363,8 @@ func (m TimersModel) Help() []Hotkey {
 	case timersModeFilter:
 		return []Hotkey{{"tab", "switch"}, {"enter", "apply"}, {"esc", "cancel"}}
 	default:
-		if len(m.entries) == 0 {
-			return []Hotkey{{"n", "new timer"}, {"3", "add a client first"}}
+		if m.firstRun() {
+			return []Hotkey{{"n", "new timer"}}
 		}
 		if !m.wide() {
 			return []Hotkey{
@@ -400,6 +402,7 @@ func (m TimersModel) Update(msg tea.Msg) (TimersModel, tea.Cmd) {
 			keepID = e.ID
 		}
 		m = m.setEntries(msg, keepID)
+		m.loaded = true
 		// The entry a confirm or Edit entry is about may be gone (another
 		// process deleted it): close them rather than show nothing.
 		gone := (m.mode == timersModeConfirmDelete && m.entryByID(m.deleteID) == nil) ||
@@ -412,6 +415,7 @@ func (m TimersModel) Update(msg tea.Msg) (TimersModel, tea.Cmd) {
 
 	case timerStartedMsg:
 		// After r or space starts a timer, select the new entry.
+		m.loaded = true
 		return m.setEntries(msg.entries, msg.id), nil
 
 	case openFormMsg:
@@ -691,7 +695,7 @@ func (m TimersModel) stopCmd(id int64) tea.Cmd {
 		}
 		return tea.BatchMsg{
 			func() tea.Msg { return RunningChangedMsg{} },
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Timer stopped") },
 		}
 	}
@@ -706,7 +710,7 @@ func (m TimersModel) startCmd(projectID int64, task string) tea.Cmd {
 		}
 		return tea.BatchMsg{
 			func() tea.Msg { return RunningChangedMsg{} },
-			func() tea.Msg { return timerStartedMsg{entries: mustLoadEntries(m.db), id: e.ID} },
+			loadStartedCmd(m.db, e.ID),
 			func() tea.Msg { return StatusMsg("Timer started") },
 		}
 	}
@@ -719,7 +723,7 @@ func (m TimersModel) deleteCmd(id int64) tea.Cmd {
 		}
 		return tea.BatchMsg{
 			func() tea.Msg { return RunningChangedMsg{} },
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Entry deleted") },
 		}
 	}
@@ -743,7 +747,7 @@ func (m TimersModel) toggleInvoiceCmd(e *model.Entry) tea.Cmd {
 			return ErrMsg(err.Error())
 		}
 		return tea.BatchMsg{
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Invoice status updated") },
 		}
 	}
@@ -755,7 +759,7 @@ func (m TimersModel) togglePaidCmd(e *model.Entry) tea.Cmd {
 			return ErrMsg(err.Error())
 		}
 		return tea.BatchMsg{
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			func() tea.Msg { return StatusMsg("Payment status updated") },
 		}
 	}
@@ -779,7 +783,7 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 
 	if m.form.entryID != 0 {
 		closeForm, cmd := m.form.submitEdit(m.db, v,
-			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
+			loadTimerEntriesCmd(m.db),
 			loadProjectsData(m.db),
 			loadClientsCmd(m.db),
 		)
@@ -826,11 +830,30 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 	}
 	return m, tea.Batch(
 		RunningChangedCmd(),
-		func() tea.Msg { return timerStartedMsg{entries: mustLoadEntries(m.db), id: e.ID} },
+		loadStartedCmd(m.db, e.ID),
 		loadProjectsData(m.db),
 		loadClientsCmd(m.db),
 		StatusCmd(status),
 	)
+}
+
+// loadStartedCmd reloads the entries after a start, to select entry id;
+// a failed load is an error, not an empty list.
+func loadStartedCmd(database *db.DB, id int64) tea.Cmd {
+	return func() tea.Msg {
+		entries, err := database.ListEntries(0, "", "", true)
+		if err != nil {
+			return ErrMsg(fmt.Sprintf("load entries: %v", err))
+		}
+		return timerStartedMsg{entries: entries, id: id}
+	}
+}
+
+// firstRun is whether to show the welcome screen: a load succeeded and
+// there are no entries at all. Not before the first load, nor after a
+// failed one.
+func (m TimersModel) firstRun() bool {
+	return m.loaded && len(m.entries) == 0 && m.mode != timersModeFilter
 }
 
 // errEntryGone is the status when an entry is deleted (by another process)

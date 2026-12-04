@@ -70,16 +70,17 @@ var (
 
 // The form's messages, shared with the tests.
 const (
-	errTaskRequired   = "Enter what you're working on."
-	errTimeFormat     = "Use a time like 9:05 AM or 2026-12-03 09:05."
-	errStartFuture    = "The start can't be in the future."
-	errEndFuture      = "The end can't be in the future."
-	errStartRequired  = "Enter a start time."
-	errEndRequired    = "Enter an end time."
-	errEndNeedsStart  = "An End needs a past Start."
-	errEndBeforeStart = "The end is before the start."
-	errRunningLater   = "The running timer started after this. Stop it or pick a later start."
-	errInvoiceRunning = "Stop the timer before invoicing it."
+	errTaskRequired      = "Enter what you're working on."
+	errTimeFormat        = "Use a time like 9:05 AM or 2026-12-03 09:05."
+	errStartFuture       = "The start can't be in the future."
+	errEndFuture         = "The end can't be in the future."
+	errStartRequired     = "Enter a start time."
+	errEndRequired       = "Enter an end time."
+	errEndNeedsStart     = "An End needs a past Start."
+	errEndBeforeStart    = "The end is before the start."
+	errRunningLater      = "The running timer started after this. Stop it or pick a later start."
+	errPickProjectClient = "Pick the client, or choose the project from the list."
+	errInvoiceRunning    = "Stop the timer before invoicing it."
 )
 
 type dropdownItem struct {
@@ -94,11 +95,11 @@ type timerForm struct {
 	running   bool  // editing a running entry: End can stay blank
 	canDelete bool  // offer Delete entry (the Timers tab)
 
-	// The entry's stored times and the text Start and End were filled
-	// with: a field left as filled keeps its stored time, seconds and all,
-	// and a bare time of day is read on the entry's own day.
-	origStart              time.Time
-	origEnd                *time.Time
+	// orig is the entry as the form found it, and filledStart/filledEnd
+	// the text Start and End were filled with: a field left as filled
+	// keeps its stored time, seconds and all, a bare time of day is read
+	// on the entry's own day, and the save writes only what changed.
+	orig                   entrySnapshot
 	filledStart, filledEnd string
 
 	inputs   [fieldInputs]textinput.Model
@@ -165,7 +166,7 @@ func (f *timerForm) fill(e *model.Entry) {
 	f.invoiced, f.paid = e.Invoiced, e.Paid
 	f.inputs[fieldTask].SetValue(e.Task)
 	f.inputs[fieldNotes].SetValue(e.Notes)
-	f.origStart, f.origEnd = e.StartTime, e.EndTime
+	f.orig = snapshotOf(e)
 	f.filledStart = e.StartTime.Local().Format("2006-01-02 15:04")
 	f.inputs[fieldStart].SetValue(f.filledStart)
 	f.inputs[fieldStart].Placeholder = "2026-12-03 09:05"
@@ -184,8 +185,30 @@ func (f *timerForm) fill(e *model.Entry) {
 			f.inputs[fieldClient].SetValue(e.Project.Client.Name)
 		}
 	}
+	f.projectID = e.ProjectID
 	f.rebuildClientMatches()
 	f.rebuildProjectMatches()
+}
+
+// entrySnapshot is every field Edit entry writes, as stored.
+type entrySnapshot struct {
+	task, notes    string
+	projectID      int64
+	start          time.Time
+	end            *time.Time
+	invoiced, paid bool
+}
+
+func snapshotOf(e *model.Entry) entrySnapshot {
+	return entrySnapshot{
+		task: e.Task, notes: e.Notes, projectID: e.ProjectID,
+		start: e.StartTime, end: e.EndTime,
+		invoiced: e.Invoiced, paid: e.Paid,
+	}
+}
+
+func sameTime(a, b *time.Time) bool {
+	return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
 }
 
 // ── Suggestions ───────────────────────────────────────────────────────────────
@@ -223,12 +246,27 @@ func (f *timerForm) rebuildProjectMatches() {
 	query := strings.ToLower(typed)
 	f.projectMatches = nil
 	exact, exactN := false, 0
+	// The client the projects belong to: the one picked, or the one whose
+	// name is typed. A typed name that isn't a client yet is a new client,
+	// with no projects to suggest: the project is created under it.
+	clientID := f.clientID
+	clientText := strings.TrimSpace(f.inputs[fieldClient].Value())
+	newClient := false
+	if clientID == 0 && clientText != "" {
+		for _, c := range f.allClients {
+			if strings.EqualFold(c.Name, clientText) {
+				clientID = c.ID
+				break
+			}
+		}
+		newClient = clientID == 0
+	}
 	for _, p := range f.allProjects {
-		if f.clientID != 0 && p.ClientID != f.clientID {
+		if newClient || (clientID != 0 && p.ClientID != clientID) {
 			continue
 		}
 		label := p.Name
-		if f.clientID == 0 && p.Client != nil {
+		if clientID == 0 && p.Client != nil {
 			label = p.Client.Name + " › " + p.Name
 		}
 		switch {
@@ -310,6 +348,9 @@ func (f *timerForm) applyProjectSelection() {
 // Project, when both are empty, matching existing names without regard to
 // case.
 func (f *timerForm) applyQuickAdd() {
+	if f.entryID != 0 {
+		return // Edit entry keeps a task's "@" as typed
+	}
 	if strings.TrimSpace(f.inputs[fieldClient].Value()) != "" || strings.TrimSpace(f.inputs[fieldProject].Value()) != "" {
 		return
 	}
@@ -549,9 +590,7 @@ type timerFormValues struct {
 	invoiced, paid bool
 	// For Edit entry, the entry as the form found it: the save refuses
 	// if it has changed since.
-	wasRunning bool
-	origStart  time.Time
-	origEnd    *time.Time
+	orig entrySnapshot
 }
 
 // validateTimerForm reads f's fields at now. errs maps each field that
@@ -562,7 +601,7 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 	v.clientName = strings.TrimSpace(f.inputs[fieldClient].Value())
 	v.projectName = strings.TrimSpace(f.inputs[fieldProject].Value())
 	v.clientID, v.projectID = f.clientID, f.projectID
-	if v.clientName == "" && v.projectName == "" {
+	if f.entryID == 0 && v.clientName == "" && v.projectName == "" {
 		if q := quickadd.Parse(task); q.Placed() {
 			task, v.clientName, v.projectName = q.Task, q.Client, q.Project
 			v.clientID, v.projectID = 0, 0
@@ -572,9 +611,12 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 	if v.task == "" {
 		errs[fieldTask] = errTaskRequired
 	}
+	if f.projectClash > 1 && v.projectID == 0 && v.clientName == "" {
+		errs[fieldProject] = errPickProjectClient
+	}
 	v.notes = strings.TrimSpace(f.inputs[fieldNotes].Value())
 	v.invoiced, v.paid = f.invoiced, f.paid
-	v.wasRunning, v.origStart, v.origEnd = f.running, f.origStart, f.origEnd
+	v.orig = f.orig
 
 	startText := strings.TrimSpace(f.inputs[fieldStart].Value())
 	startNow := startText == "" || strings.EqualFold(startText, "now")
@@ -587,14 +629,17 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 	default:
 		day := now
 		if f.entryID != 0 {
-			day = f.origStart
+			day = f.orig.start
 		}
 		t, ok := parseFormTime(startText, now, day)
 		if f.entryID != 0 && startText == f.filledStart {
-			t, ok = f.origStart, true
+			t, ok = f.orig.start, true
 		}
-		// A new timer's bare Start later than now is last night's.
-		if _, bare := parseBareTime(startText, day); ok && bare && f.entryID == 0 && t.After(now) {
+		// A new timer's bare Start later than now, logged with an End, is
+		// last night's: a block across midnight. Alone it would start a
+		// timer hours ago, so it stays an error.
+		endGiven := strings.TrimSpace(f.inputs[fieldEnd].Value()) != ""
+		if _, bare := parseBareTime(startText, day); ok && bare && f.entryID == 0 && endGiven && t.After(now) {
 			t = t.AddDate(0, 0, -1)
 		}
 		switch {
@@ -618,15 +663,15 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 	default:
 		day := now
 		switch {
-		case f.origEnd != nil:
-			day = *f.origEnd
+		case f.orig.end != nil:
+			day = *f.orig.end
 		case startOK:
 			day = v.start
 		}
 		t, ok := parseFormTime(endText, now, day)
-		endKept := f.origEnd != nil && endText == f.filledEnd
+		endKept := f.orig.end != nil && endText == f.filledEnd
 		if endKept {
-			t, ok = *f.origEnd, true
+			t, ok = *f.orig.end, true
 		}
 		// A new timer's bare End before its Start is past midnight.
 		if _, bare := parseBareTime(endText, day); ok && bare && f.entryID == 0 && startOK && t.Before(v.start) {
@@ -699,45 +744,65 @@ var (
 	errEditStale = errors.New(errEntryChanged)
 )
 
-// saveEditEntry writes v to the entry entryID. It checks the entry first,
-// before creating any client or project: errEditGone when it's been
-// deleted, errEditStale when its times or running state changed elsewhere
-// (the CLI or the bar) since the form opened, so a stale form can't
-// restart a stopped timer. Then it finds or creates the client and
-// project; both blank means the uncategorized project, as for
-// `notch start` and a new timer.
+// saveEditEntry writes the fields the user changed in Edit entry to the
+// entry entryID, and leaves the rest as they are now, so a change made
+// elsewhere while the form was open (the CLI's --invoiced, the bar
+// stopping the timer) stands. It refuses with errEditStale when a field
+// the user changed was also changed elsewhere, or the two together would
+// end before they start; with errEditGone when the entry is deleted. Both
+// are checked before any client or project is created. A changed Client
+// or Project is found or created; both blank means the uncategorized
+// project, as for `notch start` and a new timer.
 func saveEditEntry(database *db.DB, entryID int64, v timerFormValues) error {
-	entries, err := database.ListEntries(0, "", "", true)
+	target, err := database.GetEntry(entryID)
 	if err != nil {
 		return err
-	}
-	var target *model.Entry
-	for _, e := range entries {
-		if e.ID == entryID {
-			target = e
-			break
-		}
 	}
 	if target == nil {
 		return errEditGone
 	}
-	if target.IsRunning() != v.wasRunning || !target.StartTime.Equal(v.origStart) ||
-		(target.EndTime != nil && v.origEnd != nil && !target.EndTime.Equal(*v.origEnd)) {
+	o, now := v.orig, snapshotOf(target)
+	taskCh, notesCh := v.task != o.task, v.notes != o.notes
+	projectCh := v.projectID != o.projectID
+	startCh, endCh := !v.start.Equal(o.start), !sameTime(v.end, o.end)
+	invoicedCh, paidCh := v.invoiced != o.invoiced, v.paid != o.paid
+	if (taskCh && now.task != o.task) || (notesCh && now.notes != o.notes) ||
+		(projectCh && now.projectID != o.projectID) ||
+		(startCh && !now.start.Equal(o.start)) || (endCh && !sameTime(now.end, o.end)) ||
+		(invoicedCh && now.invoiced != o.invoiced) || (paidCh && now.paid != o.paid) {
 		return errEditStale
 	}
-	projectID, err := database.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
-	if err == nil && projectID <= 0 {
-		projectID, err = database.EnsureUncategorizedProject()
+	if taskCh {
+		target.Task = v.task
 	}
-	if err != nil {
-		return err
+	if notesCh {
+		target.Notes = v.notes
 	}
-	target.Task = v.task
-	target.Notes = v.notes
-	target.StartTime = v.start
-	target.EndTime = v.end
-	target.Invoiced, target.Paid = v.invoiced, v.paid
-	target.ProjectID = projectID
+	if startCh {
+		target.StartTime = v.start
+	}
+	if endCh {
+		target.EndTime = v.end
+	}
+	if invoicedCh {
+		target.Invoiced = v.invoiced
+	}
+	if paidCh {
+		target.Paid = v.paid
+	}
+	if target.EndTime != nil && target.EndTime.Before(target.StartTime) {
+		return errEditStale
+	}
+	if projectCh {
+		projectID, err := database.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
+		if err == nil && projectID <= 0 {
+			projectID, err = database.EnsureUncategorizedProject()
+		}
+		if err != nil {
+			return err
+		}
+		target.ProjectID = projectID
+	}
 	return database.UpdateEntry(target)
 }
 
@@ -783,7 +848,7 @@ func (f timerForm) view(w, h int, saveLabel string) []string {
 	}
 	project := field("Project", fieldProject)
 	project.suggests = true
-	if f.projectClash > 1 && f.projectID == 0 {
+	if f.projectClash > 1 && f.projectID == 0 && f.errs[fieldProject] == "" {
 		project.hint = fmt.Sprintf("%d clients have %s — pick one", f.projectClash, strings.TrimSpace(f.inputs[fieldProject].Value()))
 	}
 	if f.focusIdx == fieldProject && f.showProjectDrop && len(f.projectMatches) > 0 {

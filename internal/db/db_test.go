@@ -1398,3 +1398,29 @@ func TestUpdate_DeletedRowIsNotFound(t *testing.T) {
 		t.Errorf("UpdateProject after delete: err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestGetEntry(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 95)
+	p, _ := d.CreateProject(c.ID, "Web")
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	e, err := d.AddEntry(p.ID, "Logo", "notes", start, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetEntry(e.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetEntry = %v, %v", got, err)
+	}
+	if got.Task != "Logo" || got.Notes != "notes" || !got.StartTime.Equal(start) || got.EndTime != nil ||
+		got.Project == nil || got.Project.Name != "Web" || got.Project.Client == nil || got.Project.Client.Name != "Acme" {
+		t.Errorf("GetEntry = %+v, want the entry with its project and client", got)
+	}
+	if got, err := d.GetEntry(e.ID + 100); got != nil || err != nil {
+		t.Errorf("GetEntry(missing) = %v, %v; want nil, nil", got, err)
+	}
+	d.Close()
+	if _, err := d.GetEntry(e.ID); err == nil {
+		t.Error("GetEntry on a closed database should fail")
+	}
+}

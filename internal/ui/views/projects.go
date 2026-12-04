@@ -84,8 +84,10 @@ type ProjectsModel struct {
 	err  string
 
 	// deleteFocused: Delete has the focus in the delete confirm (Keep it
-	// has it at first).
+	// has it at first). deleteID is the project it's for, kept from when
+	// it opened, so a reload under it can't change what's deleted.
 	deleteFocused bool
+	deleteID      int64
 }
 
 func NewProjects(database *db.DB) ProjectsModel {
@@ -160,6 +162,10 @@ func (m ProjectsModel) Update(msg tea.Msg) (ProjectsModel, tea.Cmd) {
 			m.cursor = len(m.projects) - 1
 		}
 		m.err = ""
+		if m.mode == projectsModeConfirmDelete && m.projectByID(m.deleteID) == nil {
+			m.mode = projectsModeList
+			return m, ErrCmd(errProjectGone)
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -215,6 +221,7 @@ func (m ProjectsModel) updateList(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
 		if p := m.selectedProject(); p != nil {
 			m.mode = projectsModeConfirmDelete
 			m.deleteFocused = false
+			m.deleteID = p.ID
 		}
 	}
 	return m, nil
@@ -384,16 +391,30 @@ func (m ProjectsModel) FieldErrors() int {
 
 func (m ProjectsModel) doDelete() (ProjectsModel, tea.Cmd) {
 	m.mode = projectsModeList
-	if p := m.selectedProject(); p != nil {
-		if err := m.db.DeleteProject(p.ID); err != nil {
-			return m, ErrCmd(err.Error())
-		}
-		if m.cursor > 0 {
-			m.cursor--
-		}
-		return m, tea.Batch(loadProjectsData(m.db), StatusCmd("Project deleted"))
+	if m.projectByID(m.deleteID) == nil {
+		return m, ErrCmd(errProjectGone)
 	}
-	return m, nil
+	if err := m.db.DeleteProject(m.deleteID); err != nil {
+		return m, ErrCmd(err.Error())
+	}
+	if m.cursor > 0 {
+		m.cursor--
+	}
+	return m, tea.Batch(loadProjectsData(m.db), StatusCmd("Project deleted"))
+}
+
+// errProjectGone is the status when the project a delete confirm is for
+// was deleted elsewhere while it was open.
+const errProjectGone = "That project no longer exists"
+
+// projectByID is the loaded project id, or nil.
+func (m ProjectsModel) projectByID(id int64) *model.Project {
+	for _, p := range m.projects {
+		if p.ID == id {
+			return p
+		}
+	}
+	return nil
 }
 
 // resolveClientID resolves the client from the dropdown selection or the typed text.
@@ -547,7 +568,7 @@ func (m ProjectsModel) viewForm(w, h int) []string {
 
 // viewConfirm is the delete confirm for the selected project.
 func (m ProjectsModel) viewConfirm(w, h int) []string {
-	p := m.selectedProject()
+	p := m.projectByID(m.deleteID)
 	if p == nil {
 		return nil
 	}

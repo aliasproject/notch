@@ -288,7 +288,8 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.reports.Init()
 			}
 		}
-		if key.Matches(msg, appKeys.Quit) {
+		// In a form or modal q is typing: only ctrl+c quits there.
+		if msg.Type == tea.KeyCtrlC {
 			return m, tea.Quit
 		}
 
@@ -531,7 +532,11 @@ func (m AppModel) renderBottomBar() string {
 	// q quit comes last, so it's the first key dropped when the line is
 	// short.
 	keys, w := "", 0
-	for i, h := range append(m.activeViewHelp(), views.Hotkey{Key: "q", Label: "quit"}) {
+	quit := views.Hotkey{Key: "q", Label: "quit"}
+	if m.activeViewBusy() && !m.showKeys {
+		quit.Key = "ctrl+c"
+	}
+	for i, h := range append(m.activeViewHelp(), quit) {
 		cw := hotkeyChipWidth(h)
 		if i > 0 {
 			cw += len(hotkeySep)

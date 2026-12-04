@@ -631,19 +631,51 @@ func TestSaveEditEntry_GoneEntryCreatesNothing(t *testing.T) {
 	}
 }
 
-// A timer stopped by the CLI or the bar while Edit entry is open mustn't
-// be restarted by saving the stale form.
-func TestSubmitForm_EditRefusesAnEntryChangedElsewhere(t *testing.T) {
-	d := newTestDB(t)
-	e, _ := d.AddEntry(mustUncategorized(t, d), "Running", "", time.Now().Add(-time.Hour), nil)
+// editOpen is the Timers tab with Edit entry open on e.
+func editOpen(t *testing.T, d *db.DB, e *model.Entry) TimersModel {
+	t.Helper()
 	m := NewTimers(d)
 	m.SetSize(100, 30)
 	m = m.setEntries(mustLoadEntries(d), e.ID)
-	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	return m.handleOpenForm(openFormMsg{entryID: e.ID})
+}
+
+// Changes made elsewhere while Edit entry is open (the bar stops the
+// timer, the CLI marks it invoiced) stand: the save writes only what the
+// user changed, so it can't restart the timer or clear the flag.
+func TestSubmitForm_EditKeepsChangesMadeElsewhere(t *testing.T) {
+	d := newTestDB(t)
+	e, _ := d.AddEntry(mustUncategorized(t, d), "Running", "", time.Now().Add(-time.Hour), nil)
+	m := editOpen(t, d, e)
 	if err := d.StopEntry(e.ID); err != nil {
 		t.Fatal(err)
 	}
+	s := storedEntry(t, d, e.ID)
+	s.Invoiced = true
+	if err := d.UpdateEntry(s); err != nil {
+		t.Fatal(err)
+	}
 	m.form.inputs[fieldTask].SetValue("Renamed")
+	got, cmd := m.submitForm(time.Now())
+	if got.mode != timersModeList || cmd == nil {
+		t.Fatalf("mode %v, errs %v, formErr %q; want it saved", got.mode, got.form.errs, got.form.formErr)
+	}
+	if s := storedEntry(t, d, e.ID); s.Task != "Renamed" || s.IsRunning() || !s.Invoiced {
+		t.Errorf("stored = %+v, want renamed, still stopped and still invoiced", s)
+	}
+}
+
+// When a field the user changed was also changed elsewhere, the save
+// refuses and the form says so.
+func TestSubmitForm_EditRefusesAConflictingChange(t *testing.T) {
+	d := newTestDB(t)
+	start := time.Now().Add(-time.Hour)
+	e, _ := d.AddEntry(mustUncategorized(t, d), "Running", "", start, nil)
+	m := editOpen(t, d, e)
+	if err := d.StopEntry(e.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.form.inputs[fieldEnd].SetValue(start.Add(30 * time.Minute).Format("2006-01-02 15:04"))
 	got, cmd := m.submitForm(time.Now())
 	if got.mode != timersModeEdit || cmd != nil {
 		t.Fatalf("mode %v, cmd %v; want the form kept open and nothing run", got.mode, cmd)
@@ -651,8 +683,8 @@ func TestSubmitForm_EditRefusesAnEntryChangedElsewhere(t *testing.T) {
 	if !strings.Contains(plain(got.View()), "✕ This entry changed elsewhere — reopen it to edit") {
 		t.Errorf("want the form error above the buttons:\n%s", plain(got.View()))
 	}
-	if s := storedEntry(t, d, e.ID); s.IsRunning() || s.Task != "Running" {
-		t.Errorf("stored entry = %+v, want it left stopped and unrenamed", s)
+	if s := storedEntry(t, d, e.ID); s.EndTime == nil || s.EndTime.Equal(start.Add(30*time.Minute).Truncate(time.Minute)) {
+		t.Errorf("stored end = %v, want the bar's stop kept", s.EndTime)
 	}
 }
 
@@ -846,7 +878,8 @@ func TestView_SuggestionsBox(t *testing.T) {
 	updateTimerFormFields(&m.form, keyTab)
 	typeInto(&m.form, "Harb")
 	text := plain(m.View())
-	for _, want := range []string{"│ Harbor & Pine", "│ + Create “Harb”", "↑↓ choose · enter pick"} {
+	// The selected row has the cursor glyph, not only its colour.
+	for _, want := range []string{"│" + theme.GlyphCursor + " Harbor & Pine", "│  + Create “Harb”", "↑↓ choose · enter pick"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("suggestions are missing %q:\n%s", want, text)
 		}
@@ -925,9 +958,11 @@ func TestStripInput_PicksUpLiveThemeChange(t *testing.T) {
 }
 
 func TestView_FirstRunHelpAndModal(t *testing.T) {
-	m := TimersModel{width: 140, height: 36}
-	if h := m.Help(); len(h) != 2 || h[0] != (Hotkey{"n", "new timer"}) || h[1] != (Hotkey{"3", "add a client first"}) {
-		t.Errorf("first-run Help() = %v", h)
+	m := TimersModel{width: 140, height: 36, loaded: true}
+	// The copy says clients are created as you type, so the key line
+	// doesn't send you to the Clients tab first.
+	if h := m.Help(); len(h) != 1 || h[0] != (Hotkey{"n", "new timer"}) {
+		t.Errorf("first-run Help() = %v, want only n new timer", h)
 	}
 	m = m.handleOpenForm(openFormMsg{})
 	if text := plain(m.View()); !strings.Contains(text, "New timer") || !strings.Contains(text, "Press") {
@@ -1051,7 +1086,7 @@ func TestView_SuggestionsKeepTheModalStillAndWhole(t *testing.T) {
 	closed := plain(m.View())
 	typeInto(&m.form, "Har")
 	open := plain(m.View())
-	if !strings.Contains(open, "│ Harbor 1") {
+	if !strings.Contains(open, "Harbor 1") {
 		t.Fatalf("want the suggestions open:\n%s", open)
 	}
 	if top(open) != top(closed) || top(open) < 0 {
@@ -1225,4 +1260,119 @@ func TestValidateTimerForm_EditTimes(t *testing.T) {
 			t.Errorf("errs = %v, want only %q on End", errs, errEndRequired)
 		}
 	})
+}
+
+// The welcome screen waits for a load that succeeded with no entries: not
+// before the first load, and not after a failed one.
+func TestFirstRun_OnlyAfterASuccessfulEmptyLoad(t *testing.T) {
+	m := TimersModel{width: 140, height: 36}
+	if strings.Contains(plain(m.View()), "Nothing tracked yet") {
+		t.Error("the welcome screen showed before the first load")
+	}
+	m, _ = m.Update(ErrMsg("load entries: disk on fire"))
+	if strings.Contains(plain(m.View()), "Nothing tracked yet") {
+		t.Error("the welcome screen showed after a failed load")
+	}
+	m, _ = m.Update(timerEntriesMsg(nil))
+	if !strings.Contains(plain(m.View()), "Nothing tracked yet") {
+		t.Errorf("want the welcome screen after an empty load:\n%s", plain(m.View()))
+	}
+}
+
+func TestReloads_AFailedLoadIsAnError(t *testing.T) {
+	d := newTestDB(t)
+	d.Close()
+	for name, cmd := range map[string]tea.Cmd{"entries": loadTimerEntriesCmd(d), "started": loadStartedCmd(d, 1)} {
+		if _, ok := cmd().(ErrMsg); !ok {
+			t.Errorf("%s: a failed load should be an ErrMsg", name)
+		}
+	}
+}
+
+func twoWebsites() ([]*model.Client, []*model.Project) {
+	acme, beta := mkClient(1, "Acme", 0), mkClient(2, "Beta", 0)
+	web1, web2 := mkProject(1, "Website", acme), mkProject(2, "Website", beta)
+	web1.ClientID, web2.ClientID = 1, 2
+	return []*model.Client{acme, beta}, []*model.Project{web1, web2}
+}
+
+// With Client blank, a project name two clients have can't be saved: it
+// would land under whichever came first.
+func TestValidateTimerForm_AmbiguousProjectNeedsAClient(t *testing.T) {
+	clients, projects := twoWebsites()
+	f := newTimerForm(clients, projects)
+	f.inputs[fieldTask].SetValue("Hero")
+	f.focusField(fieldProject)
+	typeInto(&f, "Website")
+	_, errs := validateTimerForm(f, time.Now())
+	if errs[fieldProject] != errPickProjectClient {
+		t.Errorf("errs = %v, want %q on Project", errs, errPickProjectClient)
+	}
+	f.errs = errs
+	if text := ansi.Strip(strings.Join(f.view(140, 36, "Save & start"), "\n")); strings.Contains(text, "pick one") {
+		t.Errorf("the error replaces the hint:\n%s", text)
+	}
+	f.inputs[fieldClient].SetValue("Beta")
+	f.rebuildProjectMatches()
+	if _, errs := validateTimerForm(f, time.Now()); len(errs) != 0 {
+		t.Errorf("with Client typed: errs = %v, want none", errs)
+	}
+}
+
+// A project typed under a new client belongs to it, even when another
+// client has a project with that name.
+func TestTimerForm_ProjectUnderANewClientIsNotTakenFromAnother(t *testing.T) {
+	acme := mkClient(1, "Acme", 0)
+	web := mkProject(1, "Website", acme)
+	web.ClientID = 1
+	f := newTimerForm([]*model.Client{acme}, []*model.Project{web})
+	f.focusField(fieldClient)
+	typeInto(&f, "Zed")
+	updateTimerFormFields(&f, keyTab)
+	typeInto(&f, "website")
+	updateTimerFormFields(&f, keyTab)
+	if f.clientID != 0 || f.projectID != 0 || f.inputs[fieldClient].Value() != "Zed" || f.inputs[fieldProject].Value() != "website" {
+		t.Errorf("Client %q (id %d), Project %q (id %d); want Zed and website, both new",
+			f.inputs[fieldClient].Value(), f.clientID, f.inputs[fieldProject].Value(), f.projectID)
+	}
+	for _, m := range f.projectMatches {
+		if m.id != 0 {
+			t.Errorf("suggested %q, another client's project, under a new client", m.label)
+		}
+	}
+}
+
+// At 09:30 a bare "9:05 PM" with no End is a typo, not last night: it
+// stays in the future. With an End it logs a block across midnight.
+func TestValidateTimerForm_BareStartRollsBackOnlyWithAnEnd(t *testing.T) {
+	now := time.Date(2026, 12, 4, 9, 30, 0, 0, time.Local)
+	f := newTimerForm(nil, nil)
+	f.inputs[fieldTask].SetValue("x")
+	f.inputs[fieldStart].SetValue("9:05 PM")
+	if _, errs := validateTimerForm(f, now); errs[fieldStart] != errStartFuture {
+		t.Errorf("errs = %v, want %q", errs, errStartFuture)
+	}
+	f.inputs[fieldEnd].SetValue("11:00 PM")
+	v, errs := validateTimerForm(f, now)
+	if len(errs) != 0 || !v.start.Equal(time.Date(2026, 12, 3, 21, 5, 0, 0, time.Local)) {
+		t.Errorf("with an End: start %v, errs %v; want last night at 21:05", v.start, errs)
+	}
+}
+
+// Quick add is for new timers: Edit entry keeps a task's "@" as typed.
+func TestEditEntry_NoQuickAdd(t *testing.T) {
+	p := mkProject(1, "Web", mkClient(1, "Acme", 0))
+	p.ClientID = 1
+	f := editForm(mkEntry(7, p, "Logo", time.Now().Add(-3*time.Hour), 30), nil, nil)
+	f.inputs[fieldTask].SetValue("Reply to @jane about Q4")
+	f.inputs[fieldClient].SetValue("")
+	f.inputs[fieldProject].SetValue("")
+	v, _ := validateTimerForm(f, time.Now())
+	updateTimerFormFields(&f, keyTab)
+	if f.inputs[fieldTask].Value() != "Reply to @jane about Q4" || f.inputs[fieldClient].Value() != "" {
+		t.Errorf("after tab: Task %q, Client %q; want the task kept and no client", f.inputs[fieldTask].Value(), f.inputs[fieldClient].Value())
+	}
+	if v.task != "Reply to @jane about Q4" || v.clientName != "" {
+		t.Errorf("task %q, client %q; want the task kept and no client", v.task, v.clientName)
+	}
 }

@@ -1173,14 +1173,14 @@ func TestView_DispatchesByMode(t *testing.T) {
 		t.Errorf("View() in edit-form mode should render the form, got %q", got)
 	}
 
-	listMode := TimersModel{mode: timersModeList, width: 100, height: 30}
+	listMode := TimersModel{mode: timersModeList, width: 100, height: 30, loaded: true}
 	if got := listMode.View(); !strings.Contains(got, "Nothing tracked yet") {
 		t.Errorf("View() in list mode with no entries should render the first-run screen, got %q", got)
 	}
 }
 
 func TestViewList_EmptyEntries(t *testing.T) {
-	m := TimersModel{width: 100, height: 30}
+	m := TimersModel{width: 100, height: 30, loaded: true}
 	got := plain(m.viewList())
 	for _, want := range []string{"╭┴───┴╮", "Nothing tracked yet", "Press n to start your first timer.", "n  New timer", "Tip: the aliasOS bar widget starts and stops these timers too."} {
 		if !strings.Contains(got, want) {

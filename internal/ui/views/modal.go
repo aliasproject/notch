@@ -374,14 +374,15 @@ func suggestions(items []dropdownItem, sel, fieldW, maxRows int) []string {
 	edge := seg{s: "│", fg: cBorder}
 	out := []string{renderSegs(cBg, seg{s: "╭" + strings.Repeat("─", inner) + "╮", fg: cBorder})}
 	for i := start; i < end; i++ {
-		item := seg{s: fit(" "+items[i].label, inner), fg: cDim}
+		item := seg{s: fit("  "+items[i].label, inner), fg: cDim}
 		if i == sel {
-			item = seg{s: fit(" "+items[i].label, inner), fg: cBg, bg: cPrimary, bold: true}
+			// The glyph marks it too, so the selection isn't colour alone.
+			item = seg{s: fit(theme.GlyphCursor+" "+items[i].label, inner), fg: cBg, bg: cPrimary, bold: true}
 		}
 		out = append(out, renderSegs(cBg, edge, item, edge))
 	}
 	if hint {
-		out = append(out, renderSegs(cBg, edge, seg{s: fit(" ↑↓ choose · enter pick", inner), fg: cSubtle}, edge))
+		out = append(out, renderSegs(cBg, edge, seg{s: fit("  ↑↓ choose · enter pick", inner), fg: cSubtle}, edge))
 	}
 	return append(out, renderSegs(cBg, seg{s: "╰" + strings.Repeat("─", inner) + "╯", fg: cBorder}))
 }

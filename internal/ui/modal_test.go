@@ -102,3 +102,36 @@ func TestBottomBar_OffersTheKeysSheet(t *testing.T) {
 		t.Errorf("bottom line %q should end with ? all keys", line)
 	}
 }
+
+// In a form, q is typing: "quote" in Task mustn't quit and lose the form.
+// ctrl+c still quits.
+func TestQuit_QTypesInAFormAndCtrlCQuits(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	_, cmd := m.Update(runeKey('n'))
+	m = m.press(cmd())
+	if !m.timers.IsBusy() {
+		t.Fatal("setup: n should open New timer")
+	}
+	for _, r := range "quote" {
+		u, cmd := m.Update(runeKey(r))
+		m = u.(AppModel)
+		if cmd != nil {
+			if _, quit := cmd().(tea.QuitMsg); quit {
+				t.Fatalf("typing %q in Task quit the app", r)
+			}
+		}
+	}
+	if !strings.Contains(plainText(m.View()), "quote") {
+		t.Errorf("Task should hold what was typed:\n%s", plainText(m.View()))
+	}
+	if line := strings.Split(plainText(m.renderBottomBar()), "\n")[1]; !strings.Contains(line, "ctrl+c  quit") {
+		t.Errorf("a form's key line should say ctrl+c quits: %q", line)
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd == nil {
+		t.Fatal("ctrl+c should quit")
+	}
+	if _, quit := cmd().(tea.QuitMsg); !quit {
+		t.Error("ctrl+c should quit")
+	}
+}

@@ -130,7 +130,7 @@ func TestProjectsUpdateForm_ConfirmDeleteDispatch(t *testing.T) {
 	}
 
 	t.Run("y deletes", func(t *testing.T) {
-		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p}, cursor: 0}
+		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p}, cursor: 0, deleteID: p.ID}
 		got, cmd := m.updateForm(runeKey('y'))
 		if got.mode != projectsModeList {
 			t.Errorf("mode after 'y' = %v, want projectsModeList", got.mode)
@@ -150,7 +150,7 @@ func TestProjectsUpdateForm_ConfirmDeleteDispatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p2}, cursor: 0}
+		m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p2}, cursor: 0, deleteID: p2.ID}
 		got, cmd := m.updateForm(runeKey('n'))
 		if got.mode != projectsModeList {
 			t.Errorf("mode after 'n' = %v, want projectsModeList", got.mode)
@@ -918,7 +918,7 @@ func TestProjectsDoDelete_Success(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p1, p2}, cursor: 1}
+	m := ProjectsModel{db: d, mode: projectsModeConfirmDelete, projects: []*model.Project{p1, p2}, cursor: 1, deleteID: p2.ID}
 	got, cmd := m.doDelete()
 	if got.mode != projectsModeList {
 		t.Errorf("mode = %v, want projectsModeList", got.mode)
@@ -949,14 +949,14 @@ func TestProjectsDoDelete_CursorStaysAtZero(t *testing.T) {
 	}
 }
 
-func TestProjectsDoDelete_NoSelectionIsNoop(t *testing.T) {
-	m := ProjectsModel{mode: projectsModeConfirmDelete}
+func TestProjectsDoDelete_GoneProjectSaysSo(t *testing.T) {
+	m := ProjectsModel{mode: projectsModeConfirmDelete, deleteID: 7}
 	got, cmd := m.doDelete()
 	if got.mode != projectsModeList {
 		t.Errorf("mode = %v, want projectsModeList", got.mode)
 	}
-	if cmd != nil {
-		t.Error("want nil cmd when there is nothing to delete")
+	if cmd == nil || cmd() != ErrMsg(errProjectGone) {
+		t.Errorf("want %q when the project is gone", errProjectGone)
 	}
 }
 
@@ -1069,7 +1069,7 @@ func viewText(lines []string) string { return ansi.Strip(strings.Join(lines, "\n
 
 func TestProjectsView_ConfirmDeleteNamesProjectAndClient(t *testing.T) {
 	p := &model.Project{ID: 1, Name: "Website", Client: &model.Client{Name: "Acme"}}
-	m := ProjectsModel{mode: projectsModeConfirmDelete, projects: []*model.Project{p}, width: 100, height: 30}
+	m := ProjectsModel{mode: projectsModeConfirmDelete, projects: []*model.Project{p}, deleteID: p.ID, width: 100, height: 30}
 	got := ansi.Strip(m.View())
 	for _, want := range []string{"Delete project?", "“Website”", "Acme", "Its time entries go too.", "Keep it"} {
 		if !strings.Contains(got, want) {
@@ -1135,5 +1135,32 @@ func TestProjectsRenderField_FocusedAndUnfocused(t *testing.T) {
 	got := viewText(m.viewForm(96, 28))
 	if !strings.Contains(got, "Acme") || !strings.Contains(got, "Website") {
 		t.Errorf("viewForm() = %q, want both field values rendered regardless of focus", got)
+	}
+}
+
+// The confirm deletes the project it opened for, even when a reload under
+// it moves the cursor; when that project is gone, it closes and says so.
+func TestProjectsConfirm_DeletesTheProjectItOpenedFor(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	web, _ := d.CreateProject(c.ID, "Web")
+	app, _ := d.CreateProject(c.ID, "App")
+	m := ProjectsModel{db: d, projects: []*model.Project{web, app}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('d')) // on Web
+	m, _ = m.Update(projectsDataMsg{clients: []*model.Client{c}, projects: []*model.Project{app, web}})
+	_, cmd := m.updateConfirm(runeKey('y'))
+	if cmd == nil {
+		t.Fatal("want the delete to run")
+	}
+	projects, _ := d.ListProjects(0)
+	if len(projects) != 1 || projects[0].ID != app.ID {
+		t.Errorf("projects = %v, want only App left", projects)
+	}
+
+	m = ProjectsModel{db: d, projects: []*model.Project{app}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('d'))
+	got, cmd := m.Update(projectsDataMsg{clients: []*model.Client{c}})
+	if got.mode != projectsModeList || cmd == nil || cmd() != ErrMsg(errProjectGone) {
+		t.Errorf("mode %v; want the confirm closed with %q when its project is gone", got.mode, errProjectGone)
 	}
 }

@@ -880,7 +880,7 @@ func (m TimersModel) viewList() string {
 func (m TimersModel) viewListAt(now time.Time) string {
 	m.clampOffset() // m is a copy: this only aligns the window drawn here
 	w := m.innerWidth()
-	if len(m.entries) == 0 && m.mode != timersModeFilter {
+	if m.firstRun() {
 		return m.viewFirstRun()
 	}
 	var out []string

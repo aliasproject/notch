@@ -246,7 +246,7 @@ func TestClientsUpdateConfirm_YDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, cursor: 0}
+	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, cursor: 0, deleteID: c.ID}
 	got, cmd := m.updateConfirm(runeKey('y'))
 	if got.mode != clientModeConfirmDelete && got.mode != clientModeList {
 		t.Fatalf("unexpected mode after 'y': %v", got.mode)
@@ -270,7 +270,7 @@ func TestClientsUpdateConfirm_OtherKeyCancels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, cursor: 0}
+	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, cursor: 0, deleteID: c.ID}
 
 	got, cmd := m.updateConfirm(tea.KeyMsg{Type: tea.KeyEsc})
 	if got.mode != clientModeList {
@@ -285,14 +285,14 @@ func TestClientsUpdateConfirm_OtherKeyCancels(t *testing.T) {
 	}
 }
 
-func TestClientsUpdateConfirm_YWithNoClientsReturnsToList(t *testing.T) {
-	m := ClientsModel{mode: clientModeConfirmDelete, clients: nil}
+func TestClientsUpdateConfirm_YWithTheClientGoneSaysSo(t *testing.T) {
+	m := ClientsModel{mode: clientModeConfirmDelete, clients: nil, deleteID: 7}
 	got, cmd := m.updateConfirm(runeKey('y'))
 	if got.mode != clientModeList {
 		t.Errorf("mode = %v, want clientModeList", got.mode)
 	}
-	if cmd != nil {
-		t.Error("want nil cmd when confirming delete with no clients loaded")
+	if cmd == nil || cmd() != ErrMsg(errClientGone) {
+		t.Errorf("want %q when the client is gone", errClientGone)
 	}
 }
 
@@ -304,7 +304,7 @@ func TestClientsUpdateConfirm_YWithDBErrorReportsErrCmd(t *testing.T) {
 	}
 	d.Close() // force DeleteClient to fail
 
-	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, cursor: 0}
+	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, cursor: 0, deleteID: c.ID}
 	got, cmd := m.updateConfirm(runeKey('y'))
 	if got.mode != clientModeList {
 		t.Errorf("mode after DB error = %v, want clientModeList", got.mode)
@@ -662,11 +662,12 @@ func TestClientsView_ConfirmModeEmpty(t *testing.T) {
 
 func TestClientsView_ConfirmModePopulated(t *testing.T) {
 	m := ClientsModel{
-		mode:    clientModeConfirmDelete,
-		width:   100,
-		height:  30,
-		cursor:  0,
-		clients: []*model.Client{{ID: 1, Name: "Acme", HourlyRate: 95}},
+		mode:     clientModeConfirmDelete,
+		deleteID: 1,
+		width:    100,
+		height:   30,
+		cursor:   0,
+		clients:  []*model.Client{{ID: 1, Name: "Acme", HourlyRate: 95}},
 	}
 	out := ansi.Strip(m.View())
 	for _, want := range []string{"Delete client?", "“Acme”", "$95/h", "Its projects and time entries go too.", "Delete", "Keep it", "y / esc"} {
@@ -682,7 +683,7 @@ func TestClientsUpdateConfirm_EnterKeepsUntilDeleteHasFocus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}}
+	m := ClientsModel{db: d, mode: clientModeConfirmDelete, clients: []*model.Client{c}, deleteID: c.ID}
 	if got, cmd := m.updateConfirm(tea.KeyMsg{Type: tea.KeyEnter}); got.mode != clientModeList || cmd != nil {
 		t.Fatalf("enter with Keep it focused: mode %v, cmd %v; want the list and no delete", got.mode, cmd)
 	}
@@ -697,5 +698,42 @@ func TestClientsUpdateConfirm_EnterKeepsUntilDeleteHasFocus(t *testing.T) {
 	cmd()
 	if clients, _ := d.ListClients(); len(clients) != 0 {
 		t.Errorf("clients = %v, want none", clients)
+	}
+}
+
+// The confirm deletes the client it opened for, even when a reload under
+// it moves the cursor onto another; when that client is deleted elsewhere,
+// the confirm closes and says so.
+func TestClientsConfirm_DeletesTheClientItOpenedFor(t *testing.T) {
+	d := newTestDB(t)
+	bravo, _ := d.CreateClient("Bravo", 0)
+	charlie, _ := d.CreateClient("Charlie", 0)
+	m := ClientsModel{db: d, clients: []*model.Client{bravo, charlie}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('d')) // on Bravo
+	alpha, _ := d.CreateClient("Alpha", 0)
+	m, _ = m.Update(clientsLoadedMsg{clients: []*model.Client{alpha, bravo, charlie}})
+	if !strings.Contains(ansi.Strip(m.View()), "“Bravo”") {
+		t.Errorf("the confirm should still name Bravo:\n%s", ansi.Strip(m.View()))
+	}
+	_, cmd := m.updateConfirm(runeKey('y'))
+	if cmd == nil {
+		t.Fatal("want the delete to run")
+	}
+	cmd()
+	clients, _ := d.ListClients()
+	for _, c := range clients {
+		if c.ID == bravo.ID {
+			t.Error("Bravo is still there")
+		}
+	}
+	if len(clients) != 2 {
+		t.Errorf("clients = %d, want Alpha and Charlie left", len(clients))
+	}
+
+	m = ClientsModel{db: d, clients: []*model.Client{charlie}, width: 100, height: 30}
+	m, _ = m.updateList(runeKey('d')) // on Charlie, then deleted elsewhere
+	got, cmd := m.Update(clientsLoadedMsg{clients: []*model.Client{alpha}})
+	if got.mode != clientModeList || cmd == nil || cmd() != ErrMsg(errClientGone) {
+		t.Errorf("mode %v; want the confirm closed with %q when its client is gone", got.mode, errClientGone)
 	}
 }

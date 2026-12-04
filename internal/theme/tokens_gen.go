@@ -48,7 +48,9 @@ var Default = Palette{
 const (
 	// The mark before the notch wordmark.
 	GlyphWordmark = "◷"
-	// The selected row's cursor in the TUI gutter, in primary.
+	// The selected row's cursor in the TUI gutter, in primary; also the focus
+	// mark before a form field or button, and the mark on the selected
+	// suggestion (in bg on primary).
 	GlyphCursor = "▌"
 	// The dot in the footer: in the running pill, and in subtle when idle.
 	GlyphLive = "●"

@@ -30,8 +30,10 @@ type ClientsModel struct {
 	errs      fieldErrors
 
 	// deleteFocused: Delete has the focus in the delete confirm (Keep it
-	// has it at first).
+	// has it at first). deleteID is the client it's for, kept from when it
+	// opened, so a reload under it can't change what's deleted.
 	deleteFocused bool
+	deleteID      int64
 }
 
 type clientMode int
@@ -107,6 +109,10 @@ func (m ClientsModel) Update(msg tea.Msg) (ClientsModel, tea.Cmd) {
 		if m.cursor >= len(m.clients) && m.cursor > 0 {
 			m.cursor = len(m.clients) - 1
 		}
+		if m.mode == clientModeConfirmDelete && m.clientByID(m.deleteID) == nil {
+			m.mode = clientModeList
+			return m, ErrCmd(errClientGone)
+		}
 		return m, nil
 
 	case tea.KeyMsg:
@@ -142,6 +148,7 @@ func (m ClientsModel) updateList(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 		if len(m.clients) > 0 {
 			m.mode = clientModeConfirmDelete
 			m.deleteFocused = false
+			m.deleteID = m.clients[m.cursor].ID
 		}
 	}
 	return m, nil
@@ -212,11 +219,13 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 		return m, nil
 	}
 	m.mode = clientModeList
-	if !del || len(m.clients) == 0 {
+	if !del {
 		return m, nil
 	}
-	id := m.clients[m.cursor].ID
-	if err := m.db.DeleteClient(id); err != nil {
+	if m.clientByID(m.deleteID) == nil {
+		return m, ErrCmd(errClientGone)
+	}
+	if err := m.db.DeleteClient(m.deleteID); err != nil {
 		return m, ErrCmd(fmt.Sprintf("delete client: %v", err))
 	}
 	return m, tea.Batch(
@@ -224,6 +233,20 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 		loadProjectsData(m.db),
 		StatusCmd("Client deleted."),
 	)
+}
+
+// errClientGone is the status when the client a delete confirm is for was
+// deleted elsewhere while it was open.
+const errClientGone = "That client no longer exists"
+
+// clientByID is the loaded client id, or nil.
+func (m ClientsModel) clientByID(id int64) *model.Client {
+	for _, c := range m.clients {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
 }
 
 // -- Form helpers ------------------------------------------------------------
@@ -403,10 +426,10 @@ func (m ClientsModel) viewForm(w, h int) []string {
 
 // viewConfirm is the delete confirm for the selected client.
 func (m ClientsModel) viewConfirm(w, h int) []string {
-	if len(m.clients) == 0 {
+	c := m.clientByID(m.deleteID)
+	if c == nil {
 		return nil
 	}
-	c := m.clients[m.cursor]
 	return confirmModal{
 		title:         "Delete client?",
 		name:          c.Name,
