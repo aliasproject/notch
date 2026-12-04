@@ -67,17 +67,45 @@ type DB struct {
 	path string
 }
 
+// BusyTimeout is how long a write waits for another process's write to
+// finish before failing with "database is locked". The TUI, the CLI, the
+// bar panel and "notch watch" all open the same file, and SQLite lets one
+// of them write at a time.
+const BusyTimeout = 5 * time.Second
+
+// connParams are set on every connection database/sql opens, not just the
+// first (a pragma run once with Exec is lost when a connection is
+// replaced):
+//   - busy_timeout: wait for the write lock instead of failing at once.
+//   - journal_mode WAL and foreign_keys on, as before.
+//   - _txlock=immediate: Begin takes the write lock up front. A deferred
+//     transaction that reads and then writes can't wait for the lock
+//     (SQLite returns SQLITE_BUSY at once if another process wrote since
+//     the read). Every transaction here is short and meant to write;
+//     a checked delete that refuses (it would remove entries) holds the
+//     lock only for its few reads.
+var connParams = fmt.Sprintf(
+	"_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate",
+	BusyTimeout.Milliseconds())
+
 // Open opens (or creates) the SQLite database at the given path.
 func Open(path string) (*DB, error) {
-	sqldb, err := sql.Open("sqlite", path)
+	// The driver splits the path from its parameters at the first "?", as
+	// it always has, so a path holding one can't be opened.
+	if strings.Contains(path, "?") {
+		return nil, fmt.Errorf("open db: path %q contains a \"?\" (set NOTCH_DB to a path without one)", path)
+	}
+	sqldb, err := sql.Open("sqlite", path+"?"+connParams)
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
-	sqldb.SetMaxOpenConns(1) // sqlite is single-writer
-	if _, err := sqldb.Exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;"); err != nil {
-		return nil, fmt.Errorf("pragma: %w", err)
+	sqldb.SetMaxOpenConns(1)             // sqlite is single-writer
+	if err := sqldb.Ping(); err != nil { // opens a connection, applying connParams
+		sqldb.Close()
+		return nil, fmt.Errorf("open db: %w", err)
 	}
 	if _, err := sqldb.Exec(schema); err != nil {
+		sqldb.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
 	return &DB{sql: sqldb, path: path}, nil
