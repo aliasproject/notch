@@ -174,3 +174,19 @@ const KeysCap = 11
 // KeysGap (tui-keys-gap). TUI: blank columns between the ? keys sheet's
 // columns.
 const KeysGap = 2
+
+// KeysCols (tui-keys-cols). TUI: the most columns the ? keys sheet uses; it
+// drops to fewer when the body is too narrow for them.
+const KeysCols = 3
+
+// ModalMinWidth (tui-modal-min-width). TUI: the narrowest a modal gets,
+// border included, however narrow the body is.
+const ModalMinWidth = 20
+
+// StripMin (tui-strip-min). TUI: the narrowest a form field's bg_alt strip
+// gets in a modal.
+const StripMin = 8
+
+// FieldWidth (tui-field-width). TUI: a form field's width when the form
+// opens; the modal sets it to its strip's width each time it draws.
+const FieldWidth = 44

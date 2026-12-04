@@ -343,6 +343,10 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		{"tui-keys-col", "KeysCol"},
 		{"tui-keys-cap", "KeysCap"},
 		{"tui-keys-gap", "KeysGap"},
+		{"tui-keys-cols", "KeysCols"},
+		{"tui-modal-min-width", "ModalMinWidth"},
+		{"tui-strip-min", "StripMin"},
+		{"tui-field-width", "FieldWidth"},
 	} {
 		v, err := integer(t.Spacing, c.token)
 		if err != nil {

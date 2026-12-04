@@ -399,13 +399,23 @@ func (m TimersModel) Update(msg tea.Msg) (TimersModel, tea.Cmd) {
 		if e := m.selectedEntry(); e != nil {
 			keepID = e.ID
 		}
-		return m.setEntries(msg, keepID), nil
+		m = m.setEntries(msg, keepID)
+		// The entry a confirm or Edit entry is about may be gone (another
+		// process deleted it): close them rather than show nothing.
+		if m.mode == timersModeConfirmDelete && m.entryByID(m.deleteID) == nil {
+			m.mode = timersModeList
+			return m, ErrCmd(errEntryGone)
+		}
+		return m, nil
 
 	case timerStartedMsg:
 		// After r or space starts a timer, select the new entry.
 		return m.setEntries(msg.entries, msg.id), nil
 
 	case openFormMsg:
+		if msg.entryID != 0 && m.entryByID(msg.entryID) == nil {
+			return m, ErrCmd(errEntryGone)
+		}
 		m = m.handleOpenForm(msg)
 		return m, nil
 
@@ -818,6 +828,20 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 	)
 }
 
+// errEntryGone is the status when an entry is deleted (by another process)
+// before its Edit entry or delete confirm opens.
+const errEntryGone = "That entry no longer exists"
+
+// entryByID is the loaded entry id, or nil.
+func (m TimersModel) entryByID(id int64) *model.Entry {
+	for _, e := range m.entries {
+		if e.ID == id {
+			return e
+		}
+	}
+	return nil
+}
+
 func mustLoadEntries(database *db.DB) []*model.Entry {
 	entries, _ := database.ListEntries(0, "", "", true)
 	return entries
@@ -826,24 +850,20 @@ func mustLoadEntries(database *db.DB) []*model.Entry {
 // ── Open the form ─────────────────────────────────────────────────────────────
 
 // handleOpenForm opens New timer (entry 0) or Edit entry for msg.entryID.
+// When that entry is gone it leaves the tab as it was; Update says so.
 func (m TimersModel) handleOpenForm(msg openFormMsg) TimersModel {
 	f := newTimerForm(msg.clients, msg.projects)
-	m.mode = timersModeNew
+	mode := timersModeNew
 	if msg.entryID != 0 {
-		var e *model.Entry
-		for _, x := range m.entries {
-			if x.ID == msg.entryID {
-				e = x
-				break
-			}
-		}
+		e := m.entryByID(msg.entryID)
 		if e == nil {
 			return m
 		}
 		f.fill(e)
 		f.canDelete = true
-		m.mode = timersModeEdit
+		mode = timersModeEdit
 	}
+	m.mode = mode
 	m.form = f
 	m.err = ""
 	return m

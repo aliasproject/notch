@@ -276,7 +276,7 @@ func (m ProjectsModel) updateForm(msg tea.KeyMsg) (ProjectsModel, tea.Cmd) {
 	}
 	delete(m.errs, m.focusedInput)
 	if m.focusedInput == projFieldClient {
-		m.clientID = 0
+		m.clientID, m.clientSel = 0, 0
 		m.rebuildClientMatches()
 		m.showClientDrop = strings.TrimSpace(m.inputs[projFieldClient].Value()) != "" && len(m.clientMatches) > 0
 	}
@@ -351,9 +351,12 @@ func (m ProjectsModel) saveForm() (ProjectsModel, tea.Cmd) {
 			m.mode = projectsModeList
 			return m, nil
 		}
-		p.ClientID = m.clientID
-		p.Name = name
-		err = m.db.UpdateProject(p)
+		// Edit a copy: the list shares p, and a refused rename mustn't
+		// show there.
+		edited := *p
+		edited.ClientID = m.clientID
+		edited.Name = name
+		err = m.db.UpdateProject(&edited)
 		status = "Project updated"
 	default:
 		return m, nil
@@ -523,8 +526,9 @@ func (m ProjectsModel) viewForm(w, h int) []string {
 		}
 	}
 	client := field("Client", projFieldClient)
+	client.suggests = true
 	if m.focusedInput == projFieldClient && m.showClientDrop && len(m.clientMatches) > 0 {
-		client.under = suggestions(m.clientMatches, m.clientSel, sw)
+		client.suggest = func(n int) []string { return suggestions(m.clientMatches, m.clientSel, sw, n) }
 	}
 	title := "New project"
 	if m.mode == projectsModeEditProject {
@@ -570,12 +574,12 @@ func (m ProjectsModel) selectedProject() *model.Project {
 }
 
 func makeProjectInputs(p *model.Project, clientName string) []textinput.Model {
-	client := makeTextInput("type to find a client", 64, 44)
+	client := makeTextInput("type to find a client", 64, theme.FieldWidth)
 	if clientName != "" {
 		client.SetValue(clientName)
 	}
 
-	name := makeTextInput("Website rebuild", 64, 44)
+	name := makeTextInput("Website rebuild", 64, theme.FieldWidth)
 	if p != nil {
 		name.SetValue(p.Name)
 	}

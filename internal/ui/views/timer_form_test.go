@@ -349,12 +349,12 @@ func TestParseFormTime(t *testing.T) {
 		"17:30":              time.Date(2026, 12, 3, 17, 30, 0, 0, time.Local),
 		"3 pm":               time.Date(2026, 12, 3, 15, 0, 0, 0, time.Local),
 	} {
-		got, ok := parseFormTime(in, now)
+		got, ok := parseFormTime(in, now, now)
 		if !ok || !got.Equal(want) {
 			t.Errorf("parseFormTime(%q) = %v, %v; want %v", in, got, ok, want)
 		}
 	}
-	if _, ok := parseFormTime("half nine", now); ok {
+	if _, ok := parseFormTime("half nine", now, now); ok {
 		t.Error("parseFormTime should refuse text that isn't a time")
 	}
 }
@@ -900,4 +900,173 @@ func nearRGB(a, b string) bool {
 func rgb(c lipgloss.Color) string {
 	v, _ := strconv.ParseUint(strings.TrimPrefix(string(c), "#"), 16, 32)
 	return fmt.Sprintf("%d;%d;%d", v>>16&0xff, v>>8&0xff, v&0xff)
+}
+
+// ── PR #15 review, round 1 ────────────────────────────────────────────────────
+
+func TestOpenForm_GoneEntryLeavesTheListAndSaysSo(t *testing.T) {
+	m, _, _ := confirmTimers(t)
+	got, cmd := m.Update(openFormMsg{entryID: 999})
+	if got.mode != timersModeList {
+		t.Errorf("mode = %v, want the list kept", got.mode)
+	}
+	if msgs := runCmd(t, cmd); len(msgs) != 1 || msgs[0] != ErrMsg(errEntryGone) {
+		t.Errorf("msgs = %v, want %q", msgs, errEntryGone)
+	}
+}
+
+func TestConfirm_EntryGoneClosesIt(t *testing.T) {
+	m, _, e := confirmTimers(t)
+	m, _ = m.updateList(runeKey('d'))
+	var rest []*model.Entry
+	for _, x := range m.entries {
+		if x.ID != e.ID {
+			rest = append(rest, x)
+		}
+	}
+	got, cmd := m.Update(timerEntriesMsg(rest))
+	if got.mode != timersModeList {
+		t.Errorf("mode = %v, want the list once the entry is gone", got.mode)
+	}
+	if msgs := runCmd(t, cmd); len(msgs) != 1 || msgs[0] != ErrMsg(errEntryGone) {
+		t.Errorf("msgs = %v, want %q", msgs, errEntryGone)
+	}
+}
+
+func manyClients() []*model.Client {
+	var cs []*model.Client
+	for i := 1; i <= 6; i++ {
+		cs = append(cs, mkClient(int64(10+i), fmt.Sprintf("Harbor %d", i), 0))
+	}
+	return cs
+}
+
+// At 64×22, Edit entry with three errors and six client suggestions still
+// shows its buttons and bottom border, and its top edge doesn't move as
+// the suggestions open.
+func TestView_SuggestionsKeepTheModalStillAndWhole(t *testing.T) {
+	m := boardTimers(64, 18)
+	e := m.selectedEntry()
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID, clients: manyClients()})
+	m.form.inputs[fieldTask].SetValue("")
+	m.form.inputs[fieldStart].SetValue("soon")
+	m.form.inputs[fieldEnd].SetValue("later")
+	m, _ = m.submitForm(time.Now())
+	if m.FieldErrors() != 3 {
+		t.Fatalf("FieldErrors() = %d, want 3", m.FieldErrors())
+	}
+	m.form.focusField(fieldClient)
+	m.form.inputs[fieldClient].SetValue("")
+	top := func(view string) int {
+		for i, l := range strings.Split(view, "\n") {
+			if strings.Contains(l, "╭─ Edit entry") {
+				return i
+			}
+		}
+		return -1
+	}
+	closed := plain(m.View())
+	typeInto(&m.form, "Har")
+	open := plain(m.View())
+	if !strings.Contains(open, "│ Harbor 1") {
+		t.Fatalf("want the suggestions open:\n%s", open)
+	}
+	if top(open) != top(closed) || top(open) < 0 {
+		t.Errorf("the top edge moved from row %d to %d as suggestions opened:\n%s\n%s", top(closed), top(open), closed, open)
+	}
+	if lines := strings.Split(open, "\n"); len(lines) != m.innerHeight() {
+		t.Errorf("view is %d rows, want %d", len(lines), m.innerHeight())
+	}
+	for _, want := range []string{"Save", "Cancel", "Delete entry", "╰────"} {
+		if !strings.Contains(open, want) {
+			t.Errorf("with suggestions open the modal lost %q:\n%s", want, open)
+		}
+	}
+}
+
+func TestTimerForm_TabKeepsAPartlyTypedNameAndArrowsChoose(t *testing.T) {
+	c := mkClient(4, "Fieldnote Studio", 95)
+	f := newTimerForm([]*model.Client{c, mkClient(5, "Fieldwork", 0)}, nil)
+	f.focusField(fieldClient)
+	typeInto(&f, "Fieldnote")
+	updateTimerFormFields(&f, keyTab)
+	if got := f.inputs[fieldClient].Value(); got != "Fieldnote" || f.clientID != 0 {
+		t.Errorf("tab after typing Fieldnote: Client %q (id %d), want the typed name kept for a new client", got, f.clientID)
+	}
+
+	g := newTimerForm([]*model.Client{c, mkClient(5, "Fieldwork", 0)}, nil)
+	g.focusField(fieldClient)
+	typeInto(&g, "Field")
+	updateTimerFormFields(&g, keyDown)
+	if g.clientSel != 1 {
+		t.Fatalf("clientSel after down = %d, want 1", g.clientSel)
+	}
+	typeInto(&g, "w")
+	if g.clientSel != 0 {
+		t.Errorf("clientSel after typing = %d, want it reset to 0", g.clientSel)
+	}
+	updateTimerFormFields(&g, keyDown)
+	updateTimerFormFields(&g, keyUp)
+	updateTimerFormFields(&g, keyTab)
+	if g.clientID != 5 || g.inputs[fieldClient].Value() != "Fieldwork" {
+		t.Errorf("tab after the arrows chose: Client %q (id %d), want Fieldwork", g.inputs[fieldClient].Value(), g.clientID)
+	}
+}
+
+func TestSubmitEditEntryCmd_BlankClientAndProjectIsUncategorized(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	p, _ := d.CreateProject(c.ID, "Web")
+	start := time.Now().Add(-2 * time.Hour)
+	e, _ := d.AddEntry(p.ID, "t", "", start, ptrTime(start.Add(time.Hour)))
+	v := timerFormValues{task: "t", start: start, end: ptrTime(start.Add(time.Hour))}
+	runCmd(t, submitEditEntryCmd(d, e.ID, v))
+	entries, _ := d.ListEntries(0, "", "", true)
+	if uncategorized := mustUncategorized(t, d); entries[0].ProjectID != uncategorized {
+		t.Errorf("project = %d, want the uncategorized project %d", entries[0].ProjectID, uncategorized)
+	}
+}
+
+func TestValidateTimerForm_EditTimes(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	p := mkProject(1, "Web", mkClient(1, "Acme", 0))
+	old := mkEntry(7, p, "Logo", time.Date(2026, 11, 20, 10, 0, 37, 0, time.Local), 60)
+
+	t.Run("a bare time is on the entry's own day", func(t *testing.T) {
+		f := editForm(old, nil, nil)
+		f.inputs[fieldStart].SetValue("9:30")
+		f.inputs[fieldEnd].SetValue("11:15 AM")
+		v, errs := validateTimerForm(f, now)
+		if len(errs) != 0 {
+			t.Fatalf("errs = %v", errs)
+		}
+		if want := time.Date(2026, 11, 20, 9, 30, 0, 0, time.Local); !v.start.Equal(want) {
+			t.Errorf("start = %v, want %v", v.start, want)
+		}
+		if want := time.Date(2026, 11, 20, 11, 15, 0, 0, time.Local); v.end == nil || !v.end.Equal(want) {
+			t.Errorf("end = %v, want %v", v.end, want)
+		}
+	})
+
+	t.Run("untouched times keep their seconds", func(t *testing.T) {
+		f := editForm(old, nil, nil)
+		f.inputs[fieldTask].SetValue("Logo, round two")
+		v, errs := validateTimerForm(f, now)
+		if len(errs) != 0 {
+			t.Fatalf("errs = %v", errs)
+		}
+		if !v.start.Equal(old.StartTime) || v.end == nil || !v.end.Equal(*old.EndTime) {
+			t.Errorf("start %v, end %v; want the stored %v and %v", v.start, v.end, old.StartTime, *old.EndTime)
+		}
+	})
+
+	t.Run("a stopped entry with End cleared is only an End error", func(t *testing.T) {
+		f := editForm(old, nil, nil)
+		f.invoiced = true
+		f.inputs[fieldEnd].SetValue("")
+		_, errs := validateTimerForm(f, now)
+		if len(errs) != 1 || errs[fieldEnd] != errEndRequired {
+			t.Errorf("errs = %v, want only %q on End", errs, errEndRequired)
+		}
+	})
 }

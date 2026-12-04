@@ -77,9 +77,9 @@ func keySheetColumns(cols int) [][]string {
 }
 
 // keySheetRows is the sheet's content for a body w wide: rows inner cells
-// wide, as many columns as fit (up to three).
+// wide, as many columns as fit (up to tui-keys-cols).
 func keySheetRows(w int) (rows []string, inner int) {
-	cols := 3
+	cols := theme.KeysCols
 	width := func(c int) int { return 2*theme.ModalIndent + c*theme.KeysCol + (c-1)*theme.KeysGap }
 	for cols > 1 && width(cols)+2 > w {
 		cols--

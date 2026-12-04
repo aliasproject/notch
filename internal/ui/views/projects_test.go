@@ -853,6 +853,10 @@ func TestProjectsSaveForm_EditError(t *testing.T) {
 	if cmd != nil {
 		t.Error("want nil cmd when UpdateProject fails")
 	}
+	// The refused name mustn't reach the list, which shares the project.
+	if got.projects[0].Name != "App" {
+		t.Errorf("list shows %q after a refused rename, want App", got.projects[0].Name)
+	}
 	_ = p1
 }
 

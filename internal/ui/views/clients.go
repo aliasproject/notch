@@ -231,8 +231,8 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 func (m ClientsModel) openForm(c *model.Client) ClientsModel {
 	inputs := make([]textinput.Model, clientFieldCount)
 
-	name := makeTextInput("Harbor & Pine", 120, 36)
-	rate := makeTextInput("0, or a rate like 95", 12, 36)
+	name := makeTextInput("Harbor & Pine", 120, theme.FieldWidth)
+	rate := makeTextInput("0, or a rate like 95", 12, theme.FieldWidth)
 
 	if c != nil {
 		name.SetValue(c.Name)

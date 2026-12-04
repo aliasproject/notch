@@ -93,6 +93,13 @@ type timerForm struct {
 	running   bool  // editing a running entry: End can stay blank
 	canDelete bool  // offer Delete entry (the Timers tab)
 
+	// The entry's stored times and the text Start and End were filled
+	// with: a field left as filled keeps its stored time, seconds and all,
+	// and a bare time of day is read on the entry's own day.
+	origStart              time.Time
+	origEnd                *time.Time
+	filledStart, filledEnd string
+
 	inputs   [fieldInputs]textinput.Model
 	focusIdx int
 
@@ -109,6 +116,13 @@ type timerForm struct {
 	showClientDrop  bool
 	showProjectDrop bool
 
+	// chose* is set when the arrows moved a suggestion selection, and
+	// *Exact when a suggestion's name is the typed text (ignoring case):
+	// only then does tab take a suggestion. Otherwise the typed name
+	// stands, to be created.
+	choseClient, choseProject bool
+	clientExact, projectExact bool
+
 	invoiced, paid bool
 
 	errs fieldErrors
@@ -116,12 +130,12 @@ type timerForm struct {
 
 func newTimerForm(clients []*model.Client, projects []*model.Project) timerForm {
 	var inputs [fieldInputs]textinput.Model
-	inputs[fieldTask] = makeTextInput("what you're working on", 200, 44)
-	inputs[fieldClient] = makeTextInput("type to find or create", 64, 44)
-	inputs[fieldProject] = makeTextInput("type to find or create", 64, 44)
-	inputs[fieldStart] = makeTextInput("now", 20, 44)
-	inputs[fieldEnd] = makeTextInput("blank keeps it running", 20, 44)
-	inputs[fieldNotes] = makeTextInput("optional", 500, 44)
+	inputs[fieldTask] = makeTextInput("what you're working on", 200, theme.FieldWidth)
+	inputs[fieldClient] = makeTextInput("type to find or create", 64, theme.FieldWidth)
+	inputs[fieldProject] = makeTextInput("type to find or create", 64, theme.FieldWidth)
+	inputs[fieldStart] = makeTextInput("now", 20, theme.FieldWidth)
+	inputs[fieldEnd] = makeTextInput("blank keeps it running", 20, theme.FieldWidth)
+	inputs[fieldNotes] = makeTextInput("optional", 500, theme.FieldWidth)
 	inputs[fieldTask].Focus()
 
 	f := timerForm{
@@ -142,10 +156,13 @@ func (f *timerForm) fill(e *model.Entry) {
 	f.invoiced, f.paid = e.Invoiced, e.Paid
 	f.inputs[fieldTask].SetValue(e.Task)
 	f.inputs[fieldNotes].SetValue(e.Notes)
-	f.inputs[fieldStart].SetValue(e.StartTime.Local().Format("2006-01-02 15:04"))
+	f.origStart, f.origEnd = e.StartTime, e.EndTime
+	f.filledStart = e.StartTime.Local().Format("2006-01-02 15:04")
+	f.inputs[fieldStart].SetValue(f.filledStart)
 	f.inputs[fieldStart].Placeholder = "2026-12-03 09:05"
 	if e.EndTime != nil {
-		f.inputs[fieldEnd].SetValue(e.EndTime.Local().Format("2006-01-02 15:04"))
+		f.filledEnd = e.EndTime.Local().Format("2006-01-02 15:04")
+		f.inputs[fieldEnd].SetValue(f.filledEnd)
 		f.inputs[fieldEnd].Placeholder = "2026-12-03 17:30"
 	} else {
 		f.inputs[fieldEnd].Placeholder = "running"
@@ -173,7 +190,7 @@ func (f *timerForm) rebuildClientMatches() {
 	exact := false
 	for _, c := range f.allClients {
 		switch {
-		case strings.EqualFold(c.Name, typed):
+		case typed != "" && strings.EqualFold(c.Name, typed):
 			exact = true
 			f.clientMatches = append([]dropdownItem{{id: c.ID, label: c.Name}}, f.clientMatches...)
 		case query == "" || strings.Contains(strings.ToLower(c.Name), query):
@@ -183,6 +200,7 @@ func (f *timerForm) rebuildClientMatches() {
 	if typed != "" && !exact {
 		f.clientMatches = append(f.clientMatches, dropdownItem{id: 0, label: fmt.Sprintf("+ Create “%s”", typed)})
 	}
+	f.clientExact = exact
 	if f.clientSel >= len(f.clientMatches) {
 		f.clientSel = 0
 	}
@@ -205,7 +223,7 @@ func (f *timerForm) rebuildProjectMatches() {
 			label = p.Client.Name + " › " + p.Name
 		}
 		switch {
-		case strings.EqualFold(p.Name, typed):
+		case typed != "" && strings.EqualFold(p.Name, typed):
 			exact = true
 			f.projectMatches = append([]dropdownItem{{id: p.ID, label: label}}, f.projectMatches...)
 		case query == "" || strings.Contains(strings.ToLower(p.Name), query):
@@ -215,6 +233,7 @@ func (f *timerForm) rebuildProjectMatches() {
 	if typed != "" && !exact {
 		f.projectMatches = append(f.projectMatches, dropdownItem{id: 0, label: fmt.Sprintf("+ Create “%s”", typed)})
 	}
+	f.projectExact = exact
 	if f.projectSel >= len(f.projectMatches) {
 		f.projectSel = 0
 	}
@@ -334,6 +353,7 @@ func (f *timerForm) step(d int) int {
 
 // focusField moves the focus to idx, with the suggestions closed.
 func (f *timerForm) focusField(idx int) {
+	f.choseClient, f.choseProject = false, false
 	for i := range f.inputs {
 		f.inputs[i].Blur()
 	}
@@ -351,11 +371,19 @@ func (f *timerForm) leave() {
 	case fieldTask:
 		f.applyQuickAdd()
 	case fieldClient:
-		if f.showClientDrop {
+		switch {
+		case f.showClientDrop && f.choseClient:
+			f.applyClientSelection()
+		case f.clientExact && f.clientID == 0:
+			f.clientSel = 0
 			f.applyClientSelection()
 		}
 	case fieldProject:
-		if f.showProjectDrop {
+		switch {
+		case f.showProjectDrop && f.choseProject:
+			f.applyProjectSelection()
+		case f.projectExact && f.projectID == 0:
+			f.projectSel = 0
 			f.applyProjectSelection()
 		}
 	}
@@ -428,9 +456,11 @@ func updateTimerFormFields(f *timerForm, msg tea.KeyMsg) (action string, cmd tea
 		up := key.Matches(msg, dropdownUp)
 		switch f.focusIdx {
 		case fieldClient:
+			f.choseClient = f.choseClient || f.showClientDrop
 			f.clientSel = moveSel(f.clientSel, len(f.clientMatches), up, f.showClientDrop)
 			f.showClientDrop = len(f.clientMatches) > 0
 		case fieldProject:
+			f.choseProject = f.choseProject || f.showProjectDrop
 			f.projectSel = moveSel(f.projectSel, len(f.projectMatches), up, f.showProjectDrop)
 			f.showProjectDrop = len(f.projectMatches) > 0
 		}
@@ -464,12 +494,14 @@ func updateTimerFormFields(f *timerForm, msg tea.KeyMsg) (action string, cmd tea
 	switch idx {
 	case fieldClient:
 		f.clientID = 0
+		f.clientSel, f.choseClient = 0, false
 		f.clearProject()
 		f.rebuildClientMatches()
 		f.rebuildProjectMatches()
 		f.showClientDrop = strings.TrimSpace(f.inputs[fieldClient].Value()) != "" && len(f.clientMatches) > 0
 	case fieldProject:
 		f.projectID = 0
+		f.projectSel, f.choseProject = 0, false
 		f.rebuildProjectMatches()
 		f.showProjectDrop = strings.TrimSpace(f.inputs[fieldProject].Value()) != "" && len(f.projectMatches) > 0
 	}
@@ -533,7 +565,14 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 	case startNow:
 		v.start, startOK = now, true
 	default:
-		t, ok := parseFormTime(startText, now)
+		day := now
+		if f.entryID != 0 {
+			day = f.origStart
+		}
+		t, ok := parseFormTime(startText, now, day)
+		if f.entryID != 0 && startText == f.filledStart {
+			t, ok = f.origStart, true
+		}
 		switch {
 		case !ok:
 			errs[fieldStart] = errTimeFormat
@@ -553,7 +592,17 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 	case f.entryID == 0 && startNow:
 		errs[fieldEnd] = errEndNeedsStart
 	default:
-		t, ok := parseFormTime(endText, now)
+		day := now
+		switch {
+		case f.origEnd != nil:
+			day = *f.origEnd
+		case startOK:
+			day = v.start
+		}
+		t, ok := parseFormTime(endText, now, day)
+		if f.origEnd != nil && endText == f.filledEnd {
+			t, ok = *f.origEnd, true
+		}
 		switch {
 		case !ok:
 			errs[fieldEnd] = errTimeFormat
@@ -566,7 +615,7 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 		}
 	}
 
-	if f.entryID != 0 && v.invoiced && endText == "" {
+	if f.running && v.invoiced && endText == "" {
 		errs[fieldInvoiced] = errInvoiceRunning
 	}
 	return v, errs
@@ -574,8 +623,9 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 
 // parseFormTime reads a typed time: "now", the CLI's formats (RFC3339 or
 // local "2006-01-02 15:04"), a date with a 12-hour time, or a time alone
-// ("9:05 AM", "17:30"), which means today.
-func parseFormTime(s string, now time.Time) (time.Time, bool) {
+// ("9:05 AM", "17:30"), which is on day's date: today for a new timer, the
+// entry's own day when editing.
+func parseFormTime(s string, now, day time.Time) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if strings.EqualFold(s, "now") {
 		return now, true
@@ -591,7 +641,7 @@ func parseFormTime(s string, now time.Time) (time.Time, bool) {
 	}
 	for _, layout := range []string{"15:04", "3:04 PM", "3:04PM", "3 PM", "3PM"} {
 		if t, err := time.ParseInLocation(layout, up, time.Local); err == nil {
-			day := now.Local()
+			day := day.Local()
 			return time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, time.Local), true
 		}
 	}
@@ -626,9 +676,14 @@ func submitEditEntryCmd(database *db.DB, entryID int64, v timerFormValues, extra
 		target.StartTime = v.start
 		target.EndTime = v.end
 		target.Invoiced, target.Paid = v.invoiced, v.paid
-		if resolvedProjectID > 0 {
-			target.ProjectID = resolvedProjectID
+		// Client and Project both blank means no project, as for
+		// `notch start` and a new timer: the uncategorized one.
+		if resolvedProjectID <= 0 {
+			if resolvedProjectID, err = database.EnsureUncategorizedProject(); err != nil {
+				return ErrMsg(err.Error())
+			}
 		}
+		target.ProjectID = resolvedProjectID
 		if err := database.UpdateEntry(target); err != nil {
 			return ErrMsg(err.Error())
 		}
@@ -658,12 +713,14 @@ func (f timerForm) view(w, h int, saveLabel string) []string {
 	}
 	task := field("Task", fieldTask)
 	client := field("Client", fieldClient)
+	client.suggests = true
 	if f.focusIdx == fieldClient && f.showClientDrop && len(f.clientMatches) > 0 {
-		client.under = suggestions(f.clientMatches, f.clientSel, sw)
+		client.suggest = func(n int) []string { return suggestions(f.clientMatches, f.clientSel, sw, n) }
 	}
 	project := field("Project", fieldProject)
+	project.suggests = true
 	if f.focusIdx == fieldProject && f.showProjectDrop && len(f.projectMatches) > 0 {
-		project.under = suggestions(f.projectMatches, f.projectSel, sw)
+		project.suggest = func(n int) []string { return suggestions(f.projectMatches, f.projectSel, sw, n) }
 	}
 	start, end, notes := field("Start", fieldStart), field("End", fieldEnd), field("Notes", fieldNotes)
 	save := modalButton{label: saveLabel, kind: buttonPrimary, focused: f.focusIdx == fieldSave}

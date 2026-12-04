@@ -82,24 +82,33 @@ func modalFrame(title string, titleFg, edge lipgloss.Color, inner int, rows []st
 // fitRows drops rows, highest rank first and the last of a rank first,
 // until no more than n are left or only rank-0 rows remain.
 func fitRows(rows []boxRow, n int) []string {
-	rows = append([]boxRow(nil), rows...)
-	for len(rows) > n {
+	keep := fitIndexes(rows, n)
+	out := make([]string, len(keep))
+	for i, k := range keep {
+		out[i] = rows[k].s
+	}
+	return out
+}
+
+// fitIndexes is fitRows's choice: the indexes of the rows it keeps.
+func fitIndexes(rows []boxRow, n int) []int {
+	keep := make([]int, len(rows))
+	for i := range keep {
+		keep[i] = i
+	}
+	for len(keep) > n {
 		at := -1
-		for i, r := range rows {
-			if r.drop > 0 && (at < 0 || r.drop >= rows[at].drop) {
+		for i, k := range keep {
+			if d := rows[k].drop; d > 0 && (at < 0 || d >= rows[keep[at]].drop) {
 				at = i
 			}
 		}
 		if at < 0 {
 			break
 		}
-		rows = append(rows[:at], rows[at+1:]...)
+		keep = append(keep[:at], keep[at+1:]...)
 	}
-	out := make([]string, len(rows))
-	for i, r := range rows {
-		out[i] = r.s
-	}
-	return out
+	return keep
 }
 
 // Drop ranks for modal rows, highest first: the blank rows at the top and
@@ -181,9 +190,13 @@ type modalField struct {
 	mark    bool   // a ▌ before the field (focused, and not a row of toggles)
 	value   string // styled; sits on a bg_alt strip when strip is set
 	strip   bool
-	err     string   // "✕ err" under the field, in danger
-	hint    string   // a hint under the field, in subtle
-	under   []string // rows drawn from the field's column (suggestions)
+	err     string // "✕ err" under the field, in danger
+	hint    string // a hint under the field, in subtle
+	// suggests marks a field that can open suggestions: the modal keeps
+	// room under it for them, open or not. suggest, when set, draws the
+	// open box in at most n rows.
+	suggests bool
+	suggest  func(n int) []string
 }
 
 type formModal struct {
@@ -196,7 +209,7 @@ type formModal struct {
 
 // modalInner is a modal's width inside its border, for a body w wide.
 func modalInner(want, w int) int {
-	return max(20, min(want, w)) - 2
+	return max(theme.ModalMinWidth, min(want, w)) - 2
 }
 
 // fieldCol is where a form modal's fields start: after the indent, the
@@ -205,19 +218,24 @@ func fieldCol() int { return theme.ModalIndent + theme.ModalLabel + 1 }
 
 // stripWidth is the width of a field's bg_alt strip in a modal inner wide.
 func stripWidth(inner int) int {
-	return max(8, inner-fieldCol()-theme.ModalIndent)
+	return max(theme.StripMin, inner-fieldCol()-theme.ModalIndent)
 }
 
 // render draws the modal for a body w×h: as wide as tui-modal-width allows,
 // with spacing dropped until it fits in h rows where it can.
+//
+// Suggestions float over the rows under their field, down to the button
+// row, rather than pushing them down: the box keeps its size and place
+// while they open and close, and the buttons and border always show.
 func (fm formModal) render(w, h int) []string {
 	inner := modalInner(theme.ModalWidth, w)
 	sw := stripWidth(inner)
 	indent := blankLine(theme.ModalIndent)
-	under := blankLine(fieldCol())
 	textCol := blankLine(fieldCol() + 1)
 
 	rows := []boxRow{{blankLine(inner), dropMargin}}
+	suggestAt, buttonsAt, roomFrom := -1, -1, -1
+	var suggest func(int) []string
 	for i, f := range fm.fields {
 		if i > 0 {
 			rows = append(rows, boxRow{blankLine(inner), dropGap})
@@ -234,10 +252,13 @@ func (fm formModal) render(w, h int) []string {
 		if f.strip {
 			value = padStrip(value, sw)
 		}
-		rows = append(rows, boxRow{padTo(indent+label+value, inner), dropKeep})
-		for _, u := range f.under {
-			rows = append(rows, boxRow{padTo(under+u, inner), dropKeep})
+		if f.suggest != nil {
+			suggestAt, suggest = len(rows), f.suggest
 		}
+		if f.suggests {
+			roomFrom = len(rows) + 1
+		}
+		rows = append(rows, boxRow{padTo(indent+label+value, inner), dropKeep})
 		if f.err != "" {
 			// An error wraps rather than cuts: it's the one thing on the
 			// row that has to be read whole.
@@ -254,12 +275,37 @@ func (fm formModal) render(w, h int) []string {
 			rows = append(rows, boxRow{padTo(textCol+renderSegs(cBg, seg{s: hint, fg: cSubtle}), inner), dropHint})
 		}
 	}
+	// Room for a full suggestions box under the last field that has one,
+	// so it never needs to cover the buttons.
+	if roomFrom >= 0 {
+		for n := len(rows) + 1 - roomFrom; n < theme.SuggestRows+3; n++ {
+			rows = append(rows, boxRow{blankLine(inner), dropGap})
+		}
+	}
+	rows = append(rows, boxRow{blankLine(inner), dropGap})
+	buttonsAt = len(rows)
 	rows = append(rows,
-		boxRow{blankLine(inner), dropGap},
 		boxRow{buttonRow(inner, fm.left, fm.right, fm.hint), dropKeep},
 		boxRow{blankLine(inner), dropMargin},
 	)
-	return modalFrame(fm.title, cText, cPrimary, inner, fitRows(rows, h-2))
+	keep := fitIndexes(rows, h-2)
+	out := make([]string, len(keep))
+	from, to := -1, -1
+	for i, k := range keep {
+		out[i] = rows[k].s
+		switch k {
+		case suggestAt:
+			from = i + 1
+		case buttonsAt:
+			to = i
+		}
+	}
+	if suggest != nil && from > 0 && to > from {
+		box := suggest(to - from)
+		body := overlay(strings.Join(out, "\n"), strings.Join(box, "\n"), fieldCol(), from)
+		out = strings.Split(body, "\n")
+	}
+	return modalFrame(fm.title, cText, cPrimary, inner, out)
 }
 
 // padStrip sets a field's styled value on a bg_alt strip w cells wide,
@@ -296,14 +342,25 @@ func toggle(label string, on, focused bool) string {
 	return renderSegs(cBg, focusMark(focused), seg{s: box + label})
 }
 
-// suggestions draws the box under a Client or Project field: the items
-// (the selected one in bg on primary), and how to choose. It shows at most
-// tui-suggest-rows items, scrolled to keep the selection in view.
-func suggestions(items []dropdownItem, sel, fieldW int) []string {
+// suggestions draws the box under a Client or Project field in at most
+// maxRows rows: the items (the selected one in bg on primary), and how to
+// choose. It shows at most tui-suggest-rows items, fewer when maxRows is
+// short (the hint goes first), scrolled to keep the selection in view.
+func suggestions(items []dropdownItem, sel, fieldW, maxRows int) []string {
+	if maxRows < 3 || len(items) == 0 {
+		return nil
+	}
 	w := min(theme.SuggestWidth, fieldW)
 	inner := w - 2
-	start := max(0, min(sel-theme.SuggestRows/2, len(items)-theme.SuggestRows))
-	end := min(len(items), start+theme.SuggestRows)
+	n := min(theme.SuggestRows, len(items))
+	hint := maxRows-3 >= 1
+	if hint {
+		n = min(n, maxRows-3)
+	} else {
+		n = min(n, maxRows-2)
+	}
+	start := max(0, min(sel-n/2, len(items)-n))
+	end := min(len(items), start+n)
 	edge := seg{s: "│", fg: cBorder}
 	out := []string{renderSegs(cBg, seg{s: "╭" + strings.Repeat("─", inner) + "╮", fg: cBorder})}
 	for i := start; i < end; i++ {
@@ -313,11 +370,10 @@ func suggestions(items []dropdownItem, sel, fieldW int) []string {
 		}
 		out = append(out, renderSegs(cBg, edge, item, edge))
 	}
-	out = append(out,
-		renderSegs(cBg, edge, seg{s: fit(" ↑↓ choose · enter pick", inner), fg: cSubtle}, edge),
-		renderSegs(cBg, seg{s: "╰" + strings.Repeat("─", inner) + "╯", fg: cBorder}),
-	)
-	return out
+	if hint {
+		out = append(out, renderSegs(cBg, edge, seg{s: fit(" ↑↓ choose · enter pick", inner), fg: cSubtle}, edge))
+	}
+	return append(out, renderSegs(cBg, seg{s: "╰" + strings.Repeat("─", inner) + "╯", fg: cBorder}))
 }
 
 // ── Delete confirm ────────────────────────────────────────────────────────────
