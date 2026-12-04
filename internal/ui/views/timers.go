@@ -7,6 +7,7 @@ import (
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/theme"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -20,7 +21,7 @@ import (
 // short columns get a fixed width, TASK/PROJECT split whatever is left.
 
 const (
-	tColGutter = 2
+	tColGutter = theme.Gutter
 	// tColStatus must fit the widest badge renderBadge produces: Padding(0, 1)
 	// on each side of "INVOICED" (8 chars) = 10. Narrower than that and the
 	// row overflows past its intended width, which wraps EARNED onto the
@@ -1818,10 +1819,10 @@ func renderDropdown(items []dropdownItem, sel int) string {
 	var lines []string
 	for i := start; i < end; i++ {
 		item := items[i]
-		prefix := "  "
+		prefix := cursorOff
 		var s lipgloss.Style
 		if i == sel {
-			prefix = "▌ "
+			prefix = cursorOn
 			s = StyleTableRowSel.Width(50)
 		} else if item.id == 0 {
 			s = StylePrimary.Width(50)

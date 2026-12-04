@@ -125,7 +125,7 @@ Either way, a config file overrides any color, and it always wins.
 
 Create `theme.conf` in your config directory — `$XDG_CONFIG_HOME/notch/theme.conf`, or `~/.config/notch/theme.conf` if `XDG_CONFIG_HOME` isn't set:
 
-<!-- design/build:theme-conf -->
+<!-- design/build:theme-conf (generated from design/tokens.json; do not edit) -->
 ```
 # theme.conf — any line omitted keeps the built-in default
 primary   = #91B0DE

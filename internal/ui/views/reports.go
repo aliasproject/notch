@@ -826,7 +826,7 @@ func (m ReportsModel) renderSummaryCards(hours, earned float64, entries, invoice
 // whatever's left.
 func (m ReportsModel) entryCols() (date, task, dur, earned, status int) {
 	date, dur, earned, status = 14, 12, 12, 12
-	// 2 = RowPrefix's gutter width. Regression note: this used to subtract
+	// theme.Gutter = RowPrefix's width. Regression note: this used to subtract
 	// a hardcoded 8 here (a stale guess at the status column's width, from
 	// before it was widened to 12 to match the other fixed columns) instead
 	// of the actual `status` value — every row rendered 4 columns wider
@@ -836,7 +836,7 @@ func (m ReportsModel) entryCols() (date, task, dur, earned, status int) {
 	// line — doubling the effective table height and overflowing well past
 	// entriesRowsBudget, which pushed the header (and everything above the
 	// overflow) off the top of the screen.
-	task = usableWidth(m.width) - (2 + date + dur + earned + status)
+	task = usableWidth(m.width) - (theme.Gutter + date + dur + earned + status)
 	if task < 20 {
 		// Narrow terminal: tighten the fixed columns to their widest
 		// content ("Sep 10, 2026", "12:34:56", "$1234.56", "invoiced")
@@ -844,7 +844,7 @@ func (m ReportsModel) entryCols() (date, task, dur, earned, status int) {
 		// made the row wider than the outer column at widths under ~80,
 		// so every header and entry row wrapped onto a second line.
 		date, dur, earned, status = 13, 10, 10, 9
-		task = usableWidth(m.width) - (2 + date + dur + earned + status)
+		task = usableWidth(m.width) - (theme.Gutter + date + dur + earned + status)
 		if task < 8 {
 			task = 8
 		}

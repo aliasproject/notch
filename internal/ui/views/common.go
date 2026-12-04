@@ -301,8 +301,8 @@ func RefreshTheme() {
 
 // ── Gutter cursor ─────────────────────────────────────────────────────────────
 
-const cursorOn = theme.GlyphCursor + " "
-const cursorOff = "  "
+var cursorOn = theme.GlyphCursor + strings.Repeat(" ", theme.Gutter-lipgloss.Width(theme.GlyphCursor))
+var cursorOff = strings.Repeat(" ", theme.Gutter)
 
 // RowPrefix returns the gutter cursor for a list row. Both variants are
 // background-styled: lipgloss drops leading *unstyled* whitespace when it

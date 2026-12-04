@@ -21,6 +21,8 @@ import (
 	"flag"
 	"fmt"
 	"go/format"
+	"go/scanner"
+	"go/token"
 	"math"
 	"os"
 	"path/filepath"
@@ -162,6 +164,11 @@ func load(path string) (*Tokens, error) {
 			}
 		}
 	}
+	for _, p := range t.Contrast.Pairs {
+		if p.Min < 1 {
+			return nil, fmt.Errorf("%s: contrast pair %s on %s needs a min ratio (4.5 for text, 3 for borders)", path, p.FG, p.BG)
+		}
+	}
 	return &t, nil
 }
 
@@ -252,7 +259,7 @@ func render(t *Tokens) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if out["README.md"], err = replaceRegion(readme, "<!-- design/build:theme-conf -->", "<!-- /design/build:theme-conf -->", sample); err != nil {
+	if out["README.md"], err = replaceRegion(readme, "<!-- design/build:theme-conf (generated from design/tokens.json; do not edit) -->", "<!-- /design/build:theme-conf -->", sample); err != nil {
 		return nil, fmt.Errorf("README.md: %w", err)
 	}
 
@@ -263,7 +270,7 @@ func render(t *Tokens) (map[string][]byte, error) {
 	if sample, err = landingSampleHTML(t); err != nil {
 		return nil, err
 	}
-	if out["landing/index.html"], err = replaceRegion(page, "<!-- design/build:theme-sample -->", "<!-- /design/build:theme-sample -->", sample); err != nil {
+	if out["landing/index.html"], err = replaceRegion(page, "<!-- design/build:theme-sample (generated from design/tokens.json; do not edit) -->", "<!-- /design/build:theme-sample -->", sample); err != nil {
 		return nil, fmt.Errorf("landing/index.html: %w", err)
 	}
 	return out, nil
@@ -404,11 +411,17 @@ func renderCSS(t *Tokens) ([]byte, error) {
 		fmt.Fprintf(&b, "  --color-%s: %s;\n", cssName(tok.Name), v)
 	}
 	for _, tok := range t.Radius.Tokens {
-		v, _ := str(t.Radius, tok.Name)
+		v, err := str(t.Radius, tok.Name)
+		if err != nil {
+			return nil, err
+		}
 		fmt.Fprintf(&b, "  --%s: %s;\n", tok.Name, v)
 	}
 	for _, tok := range t.Shadow.Tokens {
-		v, _ := str(t.Shadow, tok.Name)
+		v, err := str(t.Shadow, tok.Name)
+		if err != nil {
+			return nil, err
+		}
 		fmt.Fprintf(&b, "  --%s: %s;\n", tok.Name, v)
 	}
 	for _, tok := range t.Opacity.Tokens {
@@ -545,11 +558,12 @@ func contrastProblems(t *Tokens) []string {
 	return out
 }
 
-// literalColour matches a hex colour or an rgb()/rgba() call in code. A
-// match right after href=" or id=" is a page anchor (#fee), not a colour.
-var literalColour = regexp.MustCompile(`#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b|\brgba?\(`)
+// literalColour matches a hex colour (#rgb, #rgba, #rrggbb, #rrggbbaa) or an
+// rgb()/rgba()/hsl()/hsla() call. A match right after an href=" or id="
+// attribute is a page anchor (#fee), not a colour.
+var literalColour = regexp.MustCompile(`#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3,4})\b|\b(?:rgba?|hsla?)\(`)
 
-var anchorBefore = regexp.MustCompile(`(href|id)="$`)
+var anchorBefore = regexp.MustCompile(`(?:^|[\s<])(?:href|id)="$`)
 
 // hardCoded reports colour literals outside the generated code: in the Go
 // sources (tests aside) and in the landing page outside its generated region.
@@ -563,6 +577,26 @@ func hardCoded(outputs map[string][]byte) []string {
 				}
 				out = append(out, fmt.Sprintf("%s:%d: hard-coded colour %q; add a token to design/tokens.json instead", path, i+1, line[loc[0]:loc[1]]))
 				break
+			}
+		}
+	}
+	// In Go, only string and rune literals can hold a colour; comments such
+	// as "see PR #100" are skipped.
+	reportGo := func(path string, src []byte) {
+		fset := token.NewFileSet()
+		file := fset.AddFile(path, -1, len(src))
+		var sc scanner.Scanner
+		sc.Init(file, src, nil, 0)
+		for {
+			pos, tok, lit := sc.Scan()
+			if tok == token.EOF {
+				return
+			}
+			if tok != token.STRING && tok != token.CHAR {
+				continue
+			}
+			if m := literalColour.FindString(lit); m != "" {
+				out = append(out, fmt.Sprintf("%s:%d: hard-coded colour %q; add a token to design/tokens.json instead", path, fset.Position(pos).Line, m))
 			}
 		}
 	}
@@ -583,7 +617,7 @@ func hardCoded(outputs map[string][]byte) []string {
 		if err != nil {
 			return err
 		}
-		report(path, src)
+		reportGo(path, src)
 		return nil
 	})
 	// Every hand-written landing file; tokens.js and tokens.css are generated.
@@ -601,7 +635,7 @@ func hardCoded(outputs map[string][]byte) []string {
 		}
 	}
 	page := outputs["landing/index.html"]
-	s := bytes.Index(page, []byte("<!-- design/build:theme-sample -->"))
+	s := bytes.Index(page, []byte("<!-- design/build:theme-sample (generated from design/tokens.json; do not edit) -->"))
 	e := bytes.Index(page, []byte("<!-- /design/build:theme-sample -->"))
 	if s >= 0 && e > s {
 		// Blank the generated region but keep its lines, so line numbers hold.
