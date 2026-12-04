@@ -174,9 +174,9 @@ func TestRenderTopBar_WordmarkTabsAndUnderline(t *testing.T) {
 	for _, tab := range []int{TabTimers, TabReports} {
 		m.activeTab = tab
 		rule := []rune(strings.Split(plainText(m.renderTopBar()), "\n")[1])
-		col := tabsStart()
+		col := theme.Margin + lipgloss.Width(wordmark()) + theme.WordmarkGap
 		for i := 0; i < tab; i++ {
-			col += len([]rune(tabLabel(i))) + 2
+			col += len([]rune(tabLabel(i))) + theme.TabGap
 		}
 		under := string(rule[col : col+len([]rune(tabLabel(tab)))])
 		if strings.Trim(under, "━") != "" || strings.Count(string(rule), "━") != len([]rune(tabLabel(tab))) {
@@ -596,5 +596,31 @@ func TestRenderTopBar_PillTruncatesSeconds(t *testing.T) {
 	m.running = &r
 	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, theme.GlyphLive+" 0:01:00 ") {
 		t.Errorf("pill should read 0:01:00 for 1m0.7s: %q", bar)
+	}
+}
+
+// A status or error message takes the room it needs before the keys do.
+func TestRenderBottomBar_MessageBeforeKeys(t *testing.T) {
+	m := sampleApp(t, MinWidth, 30)
+	m.err = "Mark as invoiced first (press i)"
+	line := strings.Split(plainText(m.renderBottomBar()), "\n")[1]
+	if !strings.Contains(line, "✕ Mark as invoiced first (press i)") {
+		t.Errorf("%d cols: the error is cut: %q", MinWidth, line)
+	}
+	if lipgloss.Width(line) != MinWidth {
+		t.Errorf("line is %d wide", lipgloss.Width(line))
+	}
+}
+
+// At 22 rows a wide terminal gets the compact Timers layout, every key
+// reachable; at 23 the wide one, with its whole pane.
+func TestView_WideNeedsRows(t *testing.T) {
+	short := plainText(sampleApp(t, 130, MinHeight).View())
+	if strings.Contains(short, "NOW TRACKING") || !strings.Contains(short, "enter for details") {
+		t.Errorf("130×%d should be compact:\n%s", MinHeight, short)
+	}
+	tall := plainText(sampleApp(t, 130, MinHeight+1).View())
+	if !strings.Contains(tall, "NOW TRACKING") || !strings.Contains(tall, "d  delete") {
+		t.Errorf("130×%d should be wide with the whole pane:\n%s", MinHeight+1, tall)
 	}
 }

@@ -69,7 +69,10 @@ const Margin = 2
 
 // WideMin (tui-wide). TUI: the narrowest terminal that gets the wide layout:
 // the Timers hero with block digits, the CLIENT › PROJECT column and the
-// entry detail pane. Narrower terminals get the compact layout.
+// entry detail pane. The wide layout also needs 23 rows, so the pane fits its
+// borders, the task and its five keys below the hero and range chips
+// (computed in timers_view.go's wide()); narrower or shorter terminals get
+// the compact layout.
 const WideMin = 120
 
 // DetailWidth (tui-detail-width). TUI: the entry detail pane's width, borders
@@ -83,6 +86,25 @@ const DetailLabel = 10
 // DetailNoteRows (tui-detail-note-rows). TUI: the most rows an entry's notes
 // take in the detail pane; longer notes end in an ellipsis.
 const DetailNoteRows = 3
+
+// PaneGap (tui-pane-gap). TUI: blank columns between the Timers list and the
+// entry detail pane in the wide layout.
+const PaneGap = 2
+
+// ColTrail (tui-col-trail). TUI: the blank column after the Timers list's
+// last column, day subtotals and total.
+const ColTrail = 1
+
+// WordmarkGap (tui-wordmark-gap). TUI: blank columns between the wordmark and
+// the first tab in the tab bar.
+const WordmarkGap = 4
+
+// TabGap (tui-tab-gap). TUI: blank columns between tabs, and after the
+// wordmark's mark when a narrow tab bar shortens it.
+const TabGap = 2
+
+// KeyGap (tui-key-gap). TUI: blank columns between keys on the hotkey line.
+const KeyGap = 3
 
 // ColDuration (tui-col-duration). TUI: the Timers list's DURATION column,
 // right-aligned, in cells.

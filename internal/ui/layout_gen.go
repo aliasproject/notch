@@ -20,6 +20,7 @@ const MinWidth = 64
 // MinHeight (tui-min-height). TUI: the shortest terminal notch draws, in
 // rows: the chrome (4), the body's top and bottom padding (2), the compact
 // Timers screen's fixed rows (14) and two list rows (a day header and the
-// selected entry). Shorter terminals get a centred "Terminal too small"
-// message.
+// selected entry). A wide terminal this short gets the compact layout, since
+// the wide one needs 23 rows (see tui-wide). Shorter terminals get a centred
+// "Terminal too small" message.
 const MinHeight = 22

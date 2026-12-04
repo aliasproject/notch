@@ -321,9 +321,23 @@ func (m TimersModel) dayTotals(now time.Time) (days map[string]total, durW, mone
 
 // ── Layout ────────────────────────────────────────────────────────────────────
 
-// wide reports whether the view gets the wide layout (theme.WideMin columns
-// and up, as wide as the terminal's content column).
-func (m TimersModel) wide() bool { return m.width >= theme.WideMin }
+// chipRows is the blank, the range chips and the blank under the hero.
+const chipRows = 3
+
+// paneMinRows is the least the detail pane shrinks to (see renderDetailBox):
+// its two borders, the task, and the most keys an entry offers.
+func paneMinRows() int {
+	finished := &model.Entry{EndTime: &time.Time{}}
+	return 3 + len(detailKeys(finished))
+}
+
+// wide reports whether the view gets the wide layout: theme.WideMin columns
+// and up, and tall enough for the detail pane to fit below the hero and
+// the range chips. Shorter terminals get the compact layout, whose details
+// open over the list, rather than a wide one with a blank pane.
+func (m TimersModel) wide() bool {
+	return m.width >= theme.WideMin && m.innerHeight()-theme.HeroRows-chipRows >= paneMinRows()
+}
 
 // innerWidth is the content column's width inside its margins.
 func (m TimersModel) innerWidth() int { return usableWidth(m.width) }
@@ -336,7 +350,7 @@ func (m TimersModel) innerHeight() int { return max(1, m.height-2) }
 // the detail pane and its two-column gap leave in the wide one.
 func (m TimersModel) tableWidth() int {
 	if m.wide() {
-		return m.innerWidth() - 2 - theme.DetailWidth
+		return m.innerWidth() - theme.PaneGap - theme.DetailWidth
 	}
 	return m.innerWidth()
 }
@@ -349,7 +363,7 @@ const (
 	tGap      = theme.ColGap
 	tStatus   = theme.ColStatus
 	tEarned   = theme.ColEarned
-	tTrail    = 1
+	tTrail    = theme.ColTrail
 )
 
 // tableCols returns the flexible column widths: TASK, CLIENT › PROJECT
@@ -379,7 +393,7 @@ func (m TimersModel) heroRows() int {
 }
 
 func (m TimersModel) fixedRows() int {
-	rows := m.heroRows() + 3 + 2 + 2
+	rows := m.heroRows() + chipRows + 2 + 2
 	if !m.wide() {
 		rows += 3
 	}
@@ -499,17 +513,22 @@ func (m TimersModel) rangeChips() []rangeChip {
 	week := rangeChip{"w", "Week", timersPresetWeek}
 	month := rangeChip{"m", "Month", timersPresetMonth}
 	all := rangeChip{"a", "All", timersPresetAll}
+	yesterday := rangeChip{"y", "Yesterday", timersPresetYesterday}
+	// A preset with no chip of its own (y's Yesterday, and Month in the
+	// compact layout) still shows while it's the active one.
 	if m.wide() {
-		return []rangeChip{today, week, month, all, {"f", "Custom…", timersPresetCustom}}
+		chips := []rangeChip{today, week, month, all}
+		if m.preset == timersPresetYesterday {
+			chips = []rangeChip{today, yesterday, week, month, all}
+		}
+		return append(chips, rangeChip{"f", "Custom…", timersPresetCustom})
 	}
 	chips := []rangeChip{today, week, all}
-	// A preset with no chip of its own here (Month, or y's Yesterday) still
-	// shows while it's the active one.
 	switch m.preset {
 	case timersPresetMonth:
 		chips = []rangeChip{today, week, month, all}
 	case timersPresetYesterday:
-		chips = []rangeChip{today, {"y", "Yesterday", timersPresetYesterday}, week, all}
+		chips = []rangeChip{today, yesterday, week, all}
 	}
 	return append(chips, rangeChip{"f", "…", timersPresetCustom})
 }
@@ -574,7 +593,7 @@ func (m TimersModel) renderDayHeaderLine(day time.Time, tw int, h dayHeads) stri
 	t := h.days[day.Format("2006-01-02")]
 	return spread(tw, cBg,
 		[]seg{{s: " "}, {s: friendlyDayAt(day, h.now), fg: cPrimary, bold: true}},
-		[]seg{{s: fitRight(t.duration(), h.durW) + "  ·  " + fitRight(t.money(), h.moneyW), fg: cSubtle}, {s: " "}})
+		[]seg{{s: fitRight(t.duration(), h.durW) + "  ·  " + fitRight(t.money(), h.moneyW), fg: cSubtle}, {s: strings.Repeat(" ", tTrail)}})
 }
 
 func (m TimersModel) renderEntryRow(e *model.Entry, sel bool, tw int, now time.Time) string {
@@ -610,7 +629,7 @@ func (m TimersModel) renderListFoot(tw int, now time.Time) []string {
 		rule(tw, false, false),
 		spread(tw, cBg,
 			[]seg{{s: " "}, {s: fmt.Sprintf("%d %s", n, plural(n, "entry", "entries")), fg: cSubtle}},
-			[]seg{{s: "Total  " + all.text(), bold: true}, {s: " "}}),
+			[]seg{{s: "Total  " + all.text(), bold: true}, {s: strings.Repeat(" ", tTrail)}}),
 	}
 }
 
@@ -893,7 +912,7 @@ func (m TimersModel) viewListAt(now time.Time) string {
 			if i < len(pane) {
 				p = pane[i]
 			}
-			out = append(out, l+blankLine(2)+p)
+			out = append(out, l+blankLine(theme.PaneGap)+p)
 		}
 	} else {
 		out = append(out, list...)

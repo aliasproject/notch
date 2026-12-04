@@ -26,8 +26,8 @@ const (
 var tabNames = []string{"Timers", "Projects", "Clients", "Reports"}
 
 // palette mirrors views/common.go's theme.Colors — kept as its own copy since
-// app.go's bars are self-contained (see renderTopBar/renderFooter/
-// renderHotkeyBar, which rebuild their lipgloss.Styles from these vars on
+// app.go's bars are self-contained (see renderTopBar and renderBottomBar,
+// which rebuild their lipgloss.Styles from these vars on
 // every render call, unlike views' cached Style* vars). refreshAppTheme keeps
 // this copy in sync with theme.Colors — called at init and again whenever
 // theme.CheckReload reports a change (see the TickMsg handler below).
@@ -372,12 +372,6 @@ func paint(s string, fg, bg lipgloss.Color, bold bool) string {
 // tabLabel is one tab in the tab bar: " 1 Timers ".
 func tabLabel(i int) string { return fmt.Sprintf(" %d %s ", i+1, tabNames[i]) }
 
-// tabsStart is the column the first tab starts at: the margin, the
-// wordmark and a gap.
-func tabsStart() int {
-	return theme.Margin + lipgloss.Width(wordmark()) + 4
-}
-
 func wordmark() string { return theme.GlyphWordmark + " notch" }
 
 // tabStrip is the tab bar's left side at one level of compression: 0 is the
@@ -392,17 +386,17 @@ type tabStrip struct {
 
 func (m AppModel) tabStrip(level int) tabStrip {
 	bg := appColorBgAlt
-	mark, gap := wordmark(), "    "
+	mark, gap := wordmark(), strings.Repeat(" ", theme.WordmarkGap)
 	if level >= 2 {
-		mark, gap = theme.GlyphWordmark, "  "
+		mark, gap = theme.GlyphWordmark, strings.Repeat(" ", theme.TabGap)
 	}
 	st := tabStrip{s: paint(strings.Repeat(" ", theme.Margin), appColorText, bg, false) +
 		paint(mark, appColorHighlight, bg, true) + paint(gap, appColorText, bg, false)}
 	col := theme.Margin + lipgloss.Width(mark) + len(gap)
 	for i := range tabNames {
 		if i > 0 {
-			st.s += paint("  ", appColorText, bg, false)
-			col += 2
+			st.s += paint(strings.Repeat(" ", theme.TabGap), appColorText, bg, false)
+			col += theme.TabGap
 		}
 		num, name, _ := strings.Cut(strings.TrimSpace(tabLabel(i)), " ")
 		nameFg, bold := appColorDim, false
@@ -469,7 +463,7 @@ func (m AppModel) renderTopBar() string {
 }
 
 // hotkeySep separates hotkey chips in the hotkey line.
-const hotkeySep = "   "
+var hotkeySep = strings.Repeat(" ", theme.KeyGap)
 
 // renderHotkeyChip renders one key: its cap (the key on bg_alt) and label.
 func renderHotkeyChip(h views.Hotkey) string {
@@ -482,9 +476,10 @@ func hotkeyChipWidth(h views.Hotkey) int {
 }
 
 // renderBottomBar renders a rule, then one line: the active view's keys
-// on the left and the latest status or error on the right. Keys that don't
-// fit are dropped whole, from the end, never cut mid-chip; the message is
-// truncated instead of the keys when both can't fit.
+// on the left and the latest status or error on the right. The message
+// comes first: it takes the room it needs (cut only past the whole line),
+// and the keys get what's left, dropped whole from the end, never cut
+// mid-chip.
 func (m AppModel) renderBottomBar() string {
 	bg := appColorBg
 	inner := max(10, m.width-2*theme.Margin)
@@ -492,11 +487,11 @@ func (m AppModel) renderBottomBar() string {
 	var msg string
 	switch {
 	case m.err != "":
-		msg = paint(truncateStr("✕ "+m.err, inner/2), appColorDanger, bg, true)
+		msg = paint(truncateStr("✕ "+m.err, inner), appColorDanger, bg, true)
 	case m.statusMsg != "":
-		msg = paint(truncateStr("✓ "+m.statusMsg, inner/2), appColorGreen, bg, false)
+		msg = paint(truncateStr("✓ "+m.statusMsg, inner), appColorGreen, bg, false)
 	}
-	room := inner - lipgloss.Width(msg) - 2
+	room := inner - lipgloss.Width(msg) - theme.KeyGap
 
 	// q quit comes last, so it's the first key dropped when the line is
 	// short.
