@@ -512,8 +512,8 @@ func earnedCell(x float64) string {
 	return fitMoney(x, theme.ReportColEarned-1)
 }
 
-// moneyOrDash is x in full, or "—" for none.
-func moneyOrDash(x float64) string {
+// amountOrDash is x in full, or "—" for none.
+func amountOrDash(x float64) string {
 	if x == 0 {
 		return "—"
 	}
@@ -702,7 +702,7 @@ func (m ReportsModel) renderEntriesView() string {
 	}
 	header := StyleTitle.Render(title) +
 		StyleMuted.Render("  ·  ") +
-		StyleMuted.Render(model.FormatDuration(time.Duration(l.Seconds)*time.Second)+"  ·  "+moneyOrDash(l.Earned)+"  ·  "+rangeLabel(m.rng))
+		StyleMuted.Render(model.FormatDuration(time.Duration(l.Seconds)*time.Second)+"  ·  "+amountOrDash(l.Earned)+"  ·  "+rangeLabel(m.rng))
 	entries := m.selectedEntries()
 	if len(entries) == 0 {
 		return header + "\n\n" + StyleMuted.Render("No entries for this period.")
