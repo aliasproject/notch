@@ -163,9 +163,8 @@ type ProjectRow struct {
 
 // Build makes the report for r from entries, which may hold entries outside
 // r and the running one: Build keeps only what Entries does. Days lists
-// every date from r's start to its end, with zero for a day with no time;
-// an open side of r ends at the first or last entry instead. Clients and
-// their projects are sorted by name.
+// the range's dates, zero for a day with no time (see days for open and
+// very long ranges). Clients and their projects are sorted by name.
 func Build(entries []*model.Entry, r Range) Report {
 	in := Entries(entries, r)
 	rep := Report{Range: r, Days: []Day{}, Clients: []ClientRow{}}
