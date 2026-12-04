@@ -48,19 +48,24 @@ func (e *Entry) IsRunning() bool {
 	return e.EndTime == nil
 }
 
-// ErrBadRate: an hourly rate must be a plain number, zero or more.
-var ErrBadRate = errors.New("hourly rate must be a number of 0 or more, like 85 or 92.50")
+// MaxRate is the highest hourly rate notch accepts. Far above any real
+// rate, it keeps earnings finite: a rate near the float64 limit would turn
+// an hour's earnings into +Inf, which JSON can't encode.
+const MaxRate = 1_000_000
 
-// ParseRate reads an hourly rate typed by a person: a plain number, zero or
-// more, with surrounding spaces ignored. It rejects what strconv.ParseFloat
-// would otherwise let through, NaN and infinity, which would poison every
-// total that uses the rate.
+// ErrBadRate: an hourly rate must be a plain number from 0 to MaxRate.
+var ErrBadRate = errors.New("hourly rate must be a number from 0 to 1000000, like 85 or 92.50")
+
+// ParseRate reads an hourly rate typed by a person: a number from 0 to
+// MaxRate, with surrounding spaces ignored. It rejects what
+// strconv.ParseFloat would otherwise let through, NaN, infinity and huge
+// values, which would poison every total that uses the rate.
 func ParseRate(s string) (float64, error) {
 	r, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || r < 0 || math.IsNaN(r) || math.IsInf(r, 0) {
+	if err != nil || math.IsNaN(r) || r < 0 || r > MaxRate {
 		return 0, ErrBadRate
 	}
-	return r, nil
+	return r + 0, nil // + 0 turns -0 into 0
 }
 
 // Billing errors: the TUI's rules for invoiced and paid.

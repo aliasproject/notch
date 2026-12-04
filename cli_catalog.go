@@ -119,7 +119,7 @@ func runProjects(args []string) {
 func runClientAdd(args []string) {
 	fs := flag.NewFlagSet("clients add", flag.ExitOnError)
 	name := fs.String("name", "", "client name (required)")
-	rate := fs.String("rate", "0", "hourly rate, a plain number like 85 or 92.50")
+	rate := fs.String("rate", "0", "hourly rate, a number like 85 or 92.50 (0 to 1000000)")
 	jsonOut := fs.Bool("json", false, "print the new client as JSON")
 	fs.Parse(args)
 	rejectArgs(fs)
@@ -144,7 +144,7 @@ func runClientEdit(args []string) {
 	fs := flag.NewFlagSet("clients edit", flag.ExitOnError)
 	id := fs.Int64("id", 0, "client ID (required)")
 	name := fs.String("name", "", "new name")
-	rate := fs.String("rate", "", "new hourly rate, a plain number like 85 or 92.50")
+	rate := fs.String("rate", "", "new hourly rate, a number like 85 or 92.50 (0 to 1000000)")
 	jsonOut := fs.Bool("json", false, "print the edited client as JSON")
 	fs.Parse(args)
 	rejectArgs(fs)
@@ -199,7 +199,7 @@ func runClientDelete(args []string) {
 			c.ID, c.Name, plural(impact.Entries, "entry", "entries"),
 			plural(impact.Projects, "project", "projects"), runningNote(impact))
 	case err != nil:
-		exitLookup(err, "client", *id)
+		exitDelete(err, "client", *id)
 	}
 	if *jsonOut {
 		printJSON(deleteOutput{ID: c.ID, Projects: impact.Projects, Entries: impact.Entries})
@@ -302,7 +302,7 @@ func runProjectDelete(args []string) {
 		exitf("error: deleting project %d (%s › %s) also deletes %s%s -- pass --yes to delete them",
 			p.ID, p.Client.Name, p.Name, plural(impact.Entries, "entry", "entries"), runningNote(impact))
 	case err != nil:
-		exitLookup(err, "project", *id)
+		exitDelete(err, "project", *id)
 	}
 	if *jsonOut {
 		printJSON(deleteOutput{ID: p.ID, Entries: impact.Entries})
@@ -449,7 +449,19 @@ func exitLookup(err error, what string, id int64) {
 	exitf("error reading %s %d: %v", what, id, err)
 }
 
+// exitDelete reports a failed delete; ErrNotFound means another process
+// deleted it first.
+func exitDelete(err error, what string, id int64) {
+	if errors.Is(err, db.ErrNotFound) {
+		exitf("error: no %s with ID %d", what, id)
+	}
+	exitf("error deleting %s %d: %v", what, id, err)
+}
+
 func exitClientSave(err error, name string) {
+	if errors.Is(err, db.ErrNotFound) {
+		exitf("error: the client was deleted while being edited")
+	}
 	if errors.Is(err, db.ErrClientNameTaken) {
 		exitf("error: a client named %q already exists", name)
 	}
@@ -457,6 +469,9 @@ func exitClientSave(err error, name string) {
 }
 
 func exitProjectSave(err error, name, clientName string) {
+	if errors.Is(err, db.ErrNotFound) {
+		exitf("error: the project was deleted while being edited")
+	}
 	if errors.Is(err, db.ErrProjectNameTaken) {
 		exitf("error: %s already has a project named %q", clientName, name)
 	}

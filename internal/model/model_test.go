@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -148,10 +149,17 @@ func TestParseRate(t *testing.T) {
 		{"Inf", 0, false},
 		{"+Inf", 0, false},
 		{"1e400", 0, false}, // out of range: ParseFloat returns +Inf and an error
+		{"1e308", 0, false}, // finite, but an hour of it overflows
+		{"1000000", 1000000, true},
+		{"1000000.01", 0, false},
+		{"-0", 0, true},
 	} {
 		got, err := ParseRate(tc.in)
 		if (err == nil) != tc.ok || (tc.ok && got != tc.want) {
 			t.Errorf("ParseRate(%q) = %v, %v; want %v, ok=%v", tc.in, got, err, tc.want, tc.ok)
+		}
+		if tc.ok && math.Signbit(got) {
+			t.Errorf("ParseRate(%q) = -0, want 0", tc.in)
 		}
 		if err != nil && !errors.Is(err, ErrBadRate) {
 			t.Errorf("ParseRate(%q) error = %v, want ErrBadRate", tc.in, err)

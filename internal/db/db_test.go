@@ -1377,3 +1377,24 @@ func TestDeleteProjectChecked(t *testing.T) {
 		t.Errorf("deleted project again: err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestUpdate_DeletedRowIsNotFound(t *testing.T) {
+	d := newTestDB(t)
+	p := mustProject(t, d)
+	c, err := d.GetClient(p.ClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateClient(c); err != nil { // unchanged values still count as updated
+		t.Fatalf("UpdateClient with unchanged values: %v", err)
+	}
+	if err := d.DeleteClient(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateClient(c); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("UpdateClient after delete: err = %v, want ErrNotFound", err)
+	}
+	if err := d.UpdateProject(p); !errors.Is(err, db.ErrNotFound) {
+		t.Errorf("UpdateProject after delete: err = %v, want ErrNotFound", err)
+	}
+}

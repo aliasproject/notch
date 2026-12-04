@@ -105,9 +105,9 @@ func (d *DB) CreateClient(name string, hourlyRate float64) (*model.Client, error
 }
 
 func (d *DB) UpdateClient(c *model.Client) error {
-	_, err := d.sql.Exec(
+	res, err := d.sql.Exec(
 		`UPDATE clients SET name=?, hourly_rate=? WHERE id=?`, c.Name, c.HourlyRate, c.ID)
-	return nameTaken(err, ErrClientNameTaken)
+	return updated(res, nameTaken(err, ErrClientNameTaken))
 }
 
 func (d *DB) DeleteClient(id int64) error {
@@ -161,9 +161,9 @@ func (d *DB) CreateProject(clientID int64, name string) (*model.Project, error) 
 }
 
 func (d *DB) UpdateProject(p *model.Project) error {
-	_, err := d.sql.Exec(
+	res, err := d.sql.Exec(
 		`UPDATE projects SET client_id=?, name=? WHERE id=?`, p.ClientID, p.Name, p.ID)
-	return nameTaken(err, ErrProjectNameTaken)
+	return updated(res, nameTaken(err, ErrProjectNameTaken))
 }
 
 func (d *DB) DeleteProject(id int64) error {

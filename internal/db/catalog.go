@@ -99,6 +99,21 @@ func (d *DB) deleteChecked(withEntries bool, existsQ, impactQ, deleteQ string, i
 	return impact, tx.Commit()
 }
 
+// updated returns err, or ErrNotFound if the UPDATE behind res matched no
+// row: someone deleted it since it was read. (SQLite counts a matched row
+// as changed even when its values stay the same.)
+func updated(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // errNoRows maps sql.ErrNoRows to ErrNotFound.
 func errNoRows(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {

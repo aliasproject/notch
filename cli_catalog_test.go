@@ -96,6 +96,7 @@ func TestClients_RejectsBadInput(t *testing.T) {
 	failCLI(t, path, "hourly rate must be a number", "clients", "add", "--name", "X", "--rate", "$85")
 	failCLI(t, path, "hourly rate must be a number", "clients", "add", "--name", "X", "--rate", "NaN")
 	failCLI(t, path, "hourly rate must be a number", "clients", "add", "--name", "X", "--rate", "-5")
+	failCLI(t, path, "hourly rate must be a number", "clients", "add", "--name", "X", "--rate", "1e308")
 	failCLI(t, path, "--name can't be empty", "clients", "add", "--name", "  ")
 	failCLI(t, path, "tabs or line breaks", "clients", "add", "--name", "a\tb")
 	failCLI(t, path, "quote values with spaces", "clients", "add", "--name", "Acme", "Co")
