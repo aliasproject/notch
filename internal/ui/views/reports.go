@@ -57,12 +57,18 @@ const (
 	customFieldCount = customFieldApply
 )
 
+// rowKey names a table row across reloads: a client, or one of its
+// projects.
+type rowKey struct {
+	client    bool
+	clientID  int64
+	projectID int64 // 0 on a client's row
+}
+
 // reportLine is one row of the table: a client, or one of its projects
 // under it.
 type reportLine struct {
-	client     bool
-	clientID   int64
-	projectID  int64 // 0 on a client's row
+	rowKey
 	name       string
 	clientName string
 	report.Counts
@@ -84,8 +90,13 @@ type ReportsModel struct {
 	lines  []reportLine
 	loaded bool
 
-	cursor int // index into lines
+	cursor int // index into lines; rebuild keeps it on the same row
 	offset int // first visible line; see clampOffset
+
+	// open is the row whose entries reportsModeEntries lists, found again
+	// by its IDs after every reload, so the list never slides onto another
+	// row's entries.
+	open rowKey
 
 	entriesCursor int // index into the selected row's entries, in reportsModeEntries; see clampEntriesOffset
 	entriesOffset int // scroll offset within entries; see clampEntriesOffset
@@ -106,8 +117,6 @@ type ReportsModel struct {
 	// now is the clock the presets and the today bar read; nil means
 	// time.Now. Tests set it.
 	now func() time.Time
-
-	err string
 }
 
 func NewReports(database *db.DB) ReportsModel {
@@ -199,20 +208,54 @@ func (m ReportsModel) loadCmd() tea.Cmd {
 }
 
 // rebuild makes the report for the range from the loaded entries, and its
-// table rows: each client, then its projects.
+// table rows: each client, then its projects. The cursor stays on the row
+// it was on, found by its IDs, when that row is still there.
 func (m *ReportsModel) rebuild() {
+	var prev *rowKey
+	if l := m.selectedLine(); l != nil {
+		k := l.rowKey
+		prev = &k
+	}
 	m.rep = report.Build(m.all, m.rng)
-	m.lines = m.lines[:0]
+	// A new slice, not lines[:0]: older copies of the model share the old
+	// one.
+	lines := make([]reportLine, 0, len(m.lines))
 	for _, c := range m.rep.Clients {
-		m.lines = append(m.lines, reportLine{client: true, clientID: c.ID, name: c.Name, clientName: c.Name, Counts: c.Counts})
+		lines = append(lines, reportLine{rowKey: rowKey{client: true, clientID: c.ID}, name: c.Name, clientName: c.Name, Counts: c.Counts})
 		for _, p := range c.Projects {
-			m.lines = append(m.lines, reportLine{clientID: c.ID, projectID: p.ID, name: p.Name, clientName: c.Name, Counts: p.Counts})
+			lines = append(lines, reportLine{rowKey: rowKey{clientID: c.ID, projectID: p.ID}, name: p.Name, clientName: c.Name, Counts: p.Counts})
 		}
 	}
-	if m.cursor >= len(m.lines) {
+	m.lines = lines
+	if i := m.lineIndex(prev); i >= 0 {
+		m.cursor = i
+	} else if m.cursor >= len(m.lines) {
 		m.cursor = max(0, len(m.lines)-1)
 	}
 	m.clampOffset()
+}
+
+// lineIndex is the index of the row k names, or -1.
+func (m ReportsModel) lineIndex(k *rowKey) int {
+	if k == nil {
+		return -1
+	}
+	for i, l := range m.lines {
+		if l.rowKey == *k {
+			return i
+		}
+	}
+	return -1
+}
+
+// presetRange is the range a preset names as of the clock, or false for a
+// custom range.
+func (m ReportsModel) presetRange() (report.Range, bool) {
+	if m.preset == reportsPresetCustom {
+		return report.Range{}, false
+	}
+	r, err := report.Preset(string(m.preset), m.clock())
+	return r, err == nil
 }
 
 // setPreset switches to a preset range as of now.
@@ -226,7 +269,6 @@ func (m *ReportsModel) setPreset(p reportsPreset) {
 
 func (m *ReportsModel) setRange(p reportsPreset, r report.Range) {
 	m.preset, m.rng = p, r
-	m.cursor, m.offset = 0, 0
 	m.rebuild()
 }
 
@@ -275,9 +317,18 @@ func (m ReportsModel) lineEntries(l *reportLine) []*model.Entry {
 	return out
 }
 
-// selectedEntries is the entries behind the selected row.
+// openLine is the row whose entries the entries list shows, or nil when
+// it's gone from the report.
+func (m ReportsModel) openLine() *reportLine {
+	if i := m.lineIndex(&m.open); i >= 0 {
+		return &m.lines[i]
+	}
+	return nil
+}
+
+// selectedEntries is the entries behind the open row.
 func (m ReportsModel) selectedEntries() []*model.Entry {
-	return m.lineEntries(m.selectedLine())
+	return m.lineEntries(m.openLine())
 }
 
 // selectedEntry is the entry under entriesCursor in the entries list, or
@@ -337,15 +388,21 @@ var reportsKeys = reportsKeyMap{
 func (m ReportsModel) Update(msg tea.Msg) (ReportsModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case reportEntriesMsg:
-		m.all, m.loaded, m.err = []*model.Entry(msg), true, ""
-		m.rebuild()
-		if m.mode == reportsModeEntries || m.mode == reportsModeEditEntry {
-			m.clampEntriesCursor()
+		var prevEntry int64
+		if e := m.selectedEntry(); e != nil {
+			prevEntry = e.ID
 		}
-		return m, nil
+		m.all, m.loaded = []*model.Entry(msg), true
+		// A preset is as of now, so a tab left open past midnight or into
+		// a new month moves on with the clock.
+		if r, ok := m.presetRange(); ok {
+			m.rng = r
+		}
+		m.rebuild()
+		return m.followEntries(prevEntry)
 
 	case reportsOpenEditMsg:
-		return m.handleOpenEditEntry(msg), nil
+		return m.handleOpenEditEntry(msg)
 
 	case tea.KeyMsg:
 		switch m.mode {
@@ -395,8 +452,9 @@ func (m ReportsModel) updateView(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 	case key.Matches(msg, reportsKeys.Enter):
 		// The entries behind the row get their own screen, with the
 		// selected entry's details under them; e edits one from there.
-		if m.selectedLine() != nil {
+		if l := m.selectedLine(); l != nil {
 			m.mode = reportsModeEntries
+			m.open = l.rowKey
 			m.entriesCursor, m.entriesOffset = 0, 0
 		}
 	case key.Matches(msg, reportsKeys.Custom):
@@ -535,19 +593,44 @@ func (m ReportsModel) updateEntries(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 	return m, nil
 }
 
-// clampEntriesCursor keeps the entries cursor on an entry after a reload.
-// When the row itself has gone (its last entry was moved out of it, say),
-// it goes back to the report.
-func (m *ReportsModel) clampEntriesCursor() {
-	n := len(m.selectedEntries())
-	if n == 0 && m.mode == reportsModeEntries {
-		m.mode = reportsModeView
-		return
+// errRowGone is the status line's note when the entries list's row has
+// left the report.
+const errRowGone = "That row has no entries in this range any more"
+
+// followEntries keeps the entries list on its row and entry after a
+// reload: the cursor stays on the entry with ID prevEntry if it's still
+// there. When the row itself has gone (its last entry moved to another
+// project, say), the list closes and the status line says so. An open edit
+// form stays, since it saves by the entry's ID, and closes to the report.
+func (m ReportsModel) followEntries(prevEntry int64) (ReportsModel, tea.Cmd) {
+	if m.mode != reportsModeEntries && m.mode != reportsModeEditEntry {
+		return m, nil
 	}
-	if m.entriesCursor >= n {
-		m.entriesCursor = max(0, n-1)
+	if m.openLine() == nil {
+		if m.mode == reportsModeEntries {
+			m.mode = reportsModeView
+		}
+		return m, ErrCmd(errRowGone)
+	}
+	es := m.selectedEntries()
+	m.entriesCursor = min(m.entriesCursor, max(0, len(es)-1))
+	for i, e := range es {
+		if e.ID == prevEntry {
+			m.entriesCursor = i
+		}
 	}
 	m.clampEntriesOffset()
+	return m, nil
+}
+
+// closeEditEntry leaves the edit form for the entries list, or for the
+// report when the list's row has gone.
+func (m ReportsModel) closeEditEntry() ReportsModel {
+	m.mode = reportsModeEntries
+	if m.openLine() == nil {
+		m.mode = reportsModeView
+	}
+	return m
 }
 
 // updateEditEntry handles keys in the Edit entry form. Field navigation,
@@ -557,8 +640,7 @@ func (m ReportsModel) updateEditEntry(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 	action, cmd := updateTimerFormFields(&m.editForm, msg)
 	switch action {
 	case formCancel:
-		m.mode = reportsModeEntries
-		return m, nil
+		return m.closeEditEntry(), nil
 	case formSubmit:
 		return m.submitEditEntry(time.Now())
 	}
@@ -576,7 +658,7 @@ func (m ReportsModel) submitEditEntry(now time.Time) (ReportsModel, tea.Cmd) {
 	m.editForm.errs = nil
 	closeForm, cmd := m.editForm.submitEdit(m.db, v, m.loadCmd())
 	if closeForm {
-		m.mode = reportsModeEntries
+		m = m.closeEditEntry()
 	}
 	return m, cmd
 }
@@ -608,15 +690,14 @@ func (m ReportsModel) openEditEntryCmd(entryID int64) tea.Cmd {
 
 // handleOpenEditEntry fills the edit form from the entry msg names and
 // opens it.
-func (m ReportsModel) handleOpenEditEntry(msg reportsOpenEditMsg) ReportsModel {
+func (m ReportsModel) handleOpenEditEntry(msg reportsOpenEditMsg) (ReportsModel, tea.Cmd) {
 	e := m.entryByID(msg.entryID)
 	if e == nil {
-		m.err = "Entry not found"
-		return m
+		return m, ErrCmd("That entry is gone; it may have been deleted")
 	}
 	f := newTimerForm(msg.clients, msg.projects)
 	f.fill(e)
 	m.editForm = f
 	m.mode = reportsModeEditEntry
-	return m
+	return m, nil
 }

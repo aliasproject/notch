@@ -3,7 +3,7 @@ package views
 // Drawing the Reports tab (ALI-2618). From theme.WideMin columns, and tall
 // enough, the hours bars sit left of the table, as on the 140×40 board;
 // narrower or shorter terminals stack them, with shorter bars, and drop
-// the bars when the table would get fewer than minReportRows rows.
+// the bars when the table would get fewer than tui-report-min-rows rows.
 //
 // Colour is never the only signal: the on range chip is a filled block,
 // each bar has its hours written under it and today's day name is bold,
@@ -21,20 +21,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Fixed rows of the screen's top: the range chips and a blank, then the
-// stat cards and a blank. Wide cards are boxes (two borders and three
-// lines); compact ones drop the top and bottom borders.
+// Rows of the screen's top: the range chips and a blank, then the stat
+// cards and a blank. Wide cards are boxes (their lines between a top and a
+// bottom border); compact ones drop the borders.
 const (
-	reportCardRows        = 5
-	reportCardRowsCompact = 3
-	reportTopRows         = 2 + reportCardRows + 1
-	reportTopRowsCompact  = 2 + reportCardRowsCompact + 1
-	// reportTableFixed is the table's title, column titles and rule above
-	// the rows, and the rule and total below them.
-	reportTableFixed = 5
-	// minReportRows is the fewest table rows the layout keeps; the bars go
-	// before the table gets fewer.
-	minReportRows = 3
+	reportTopRows        = 2 + statCardLines + 2 + 1
+	reportTopRowsCompact = 2 + statCardLines + 1
 )
 
 // barsRows is the chart's height at a bar height: its title, the bars, and
@@ -49,21 +41,21 @@ func (m ReportsModel) innerHeight() int { return max(1, m.height-2) }
 // note.
 func (m ReportsModel) wide() bool {
 	return m.width >= theme.WideMin &&
-		m.innerHeight()-reportTopRows >= max(barsRows(theme.BarRows)+2, reportTableFixed+minReportRows)
+		m.innerHeight()-reportTopRows >= max(barsRows(theme.BarRows)+2, m.tableFixed()+theme.ReportMinRows)
 }
 
 // compactChartRows is what the stacked bars take, with the blank under
 // them, or 0 when the table needs the room.
 func (m ReportsModel) compactChartRows() int {
 	rows := barsRows(theme.BarRowsCompact) + 1
-	if m.compactRowsWith(rows) < minReportRows {
+	if m.compactRowsWith(rows) < theme.ReportMinRows {
 		return 0
 	}
 	return rows
 }
 
 func (m ReportsModel) compactRowsWith(chart int) int {
-	rows := m.innerHeight() - reportTopRowsCompact - chart - reportTableFixed
+	rows := m.innerHeight() - reportTopRowsCompact - chart - m.tableFixed()
 	if m.running() != nil {
 		rows-- // the running note under the table
 	}
@@ -73,7 +65,7 @@ func (m ReportsModel) compactRowsWith(chart int) int {
 // rowsBudget is how many table rows fit.
 func (m ReportsModel) rowsBudget() int {
 	if m.wide() {
-		return max(1, m.innerHeight()-reportTopRows-reportTableFixed)
+		return max(1, m.innerHeight()-reportTopRows-m.tableFixed())
 	}
 	return max(1, m.compactRowsWith(m.compactChartRows()))
 }
@@ -156,6 +148,17 @@ func (m ReportsModel) renderReport() string {
 // runningNote says why the running timer's time isn't in the report.
 const runningNote = "Running timer not counted until it stops."
 
+// ── Numbers ───────────────────────────────────────────────────────────────────
+
+// fitHours renders secs as h:mm:ss in at most w cells, or as whole hours
+// ("1235h") when that's too wide; like fitMoney (money.go), it never cuts.
+func fitHours(secs int64, w int) string {
+	if s := model.FormatDuration(time.Duration(secs) * time.Second); lipgloss.Width(s) <= w {
+		return s
+	}
+	return fmt.Sprintf("%.0fh", float64(secs)/3600)
+}
+
 // ── Range chips ───────────────────────────────────────────────────────────────
 
 type reportsChip struct {
@@ -217,91 +220,102 @@ func rangeLabel(r report.Range) string {
 // ── Stat cards ────────────────────────────────────────────────────────────────
 
 type statCard struct {
-	label, value, sub, short string // short: sub for a narrow card
-	fg                       lipgloss.Color
+	label string
+	value func(w int) string // fitted to w cells
+	sub   func(w int) string
+	fg    lipgloss.Color
+}
+
+// cardText is what a card shows, a line each: its label, its value and
+// the line under the value.
+type cardText [3]seg
+
+// statCardLines is how many lines of text a card has.
+const statCardLines = len(cardText{})
+
+func (c statCard) text(inner int) cardText {
+	return cardText{
+		{s: fit(c.label, inner), fg: cSubtle, bold: true},
+		{s: fit(c.value(inner), inner), fg: c.fg, bold: true},
+		{s: fit(c.sub(inner), inner), fg: cSubtle},
+	}
+}
+
+// countText is "6 entries", or just "6" when that doesn't fit w.
+func countText(n, w int) string {
+	if s := fmt.Sprintf("%d %s", n, plural(n, "entry", "entries")); lipgloss.Width(s) <= w {
+		return s
+	}
+	return fmt.Sprint(n)
 }
 
 // statCards are the four cards, from report.Report: the hours, what they
 // earned, what's invoiced and not paid, and what isn't invoiced yet.
 func (m ReportsModel) statCards() []statCard {
 	rep := m.rep
-	avg := "avg —"
-	if rep.Seconds > 0 {
-		avg = "avg " + formatMoney(rep.AverageRate) + "/h"
-	}
+	money := func(x float64) func(int) string { return func(w int) string { return fitMoney(x, w) } }
 	return []statCard{
-		{label: "HOURS", value: model.FormatDuration(time.Duration(rep.Seconds) * time.Second),
-			sub: fmt.Sprintf("%d %s", rep.Entries, plural(rep.Entries, "entry", "entries")), fg: cHighlight},
-		{label: "EARNED", value: formatMoney(rep.Earned), sub: avg, fg: cGreen},
-		{label: "OUTSTANDING", value: formatMoney(rep.Outstanding), sub: "invoiced, not paid", short: "not paid yet", fg: cAmber},
-		{label: "UNBILLED", value: formatMoney(rep.Unbilled),
-			sub: fmt.Sprintf("%d %s", rep.UnbilledEntries, plural(rep.UnbilledEntries, "entry", "entries")), fg: cText},
+		{label: "HOURS", fg: cHighlight,
+			value: func(w int) string { return fitHours(rep.Seconds, w) },
+			sub:   func(w int) string { return countText(rep.Entries, w) }},
+		{label: "EARNED", fg: cGreen, value: money(rep.Earned),
+			sub: func(w int) string {
+				if rep.Seconds == 0 {
+					return "avg —"
+				}
+				if s := "avg " + fitRate(rep.AverageRate, w-4); lipgloss.Width(s) <= w {
+					return s
+				}
+				return fitRate(rep.AverageRate, w)
+			}},
+		{label: "OUTSTANDING", fg: cAmber, value: money(rep.Outstanding),
+			sub: func(w int) string {
+				if s := "invoiced, not paid"; lipgloss.Width(s) <= w {
+					return s
+				}
+				return "not paid yet"
+			}},
+		{label: "UNBILLED", fg: cText, value: money(rep.Unbilled),
+			sub: func(w int) string { return countText(rep.UnbilledEntries, w) }},
 	}
 }
 
 // renderCards draws the four cards across w, tui-card-gap apart: boxed when
-// wide, and as three lines after a rule when compact.
+// wide, and as their lines after a rule when compact.
 func (m ReportsModel) renderCards(w int, boxed bool) []string {
 	cards := m.statCards()
 	cw := max(6, (w-(len(cards)-1)*theme.CardGap)/len(cards))
-	if !boxed {
-		return renderCardsCompact(cards, cw, w)
-	}
-	inner := cw - 4 // the borders and a space inside each
-	out := make([]string, reportCardRows)
+	side := lipgloss.Width(boxSide().s)
+	pad := seg{s: strings.Repeat(" ", theme.CardPad)}
 	gap := seg{s: strings.Repeat(" ", theme.CardGap)}
+	rows := statCardLines
+	inner := cw - side - theme.CardPad
+	if boxed {
+		rows += 2 // the top and bottom borders
+		inner = cw - 2*(side+theme.CardPad)
+	}
+	out := make([]string, rows)
 	for i, c := range cards {
-		sub := c.sub
-		if c.short != "" && len([]rune(sub)) > inner {
-			sub = c.short
+		text := c.text(inner)
+		lines := make([][]seg, 0, rows)
+		if boxed {
+			lines = append(lines, []seg{{s: "╭" + strings.Repeat("─", cw-2*side) + "╮", fg: cBorder}})
 		}
-		rows := [3]seg{
-			{s: fit(c.label, inner), fg: cSubtle, bold: true},
-			{s: fit(c.value, inner), fg: c.fg, bold: true},
-			{s: fit(sub, inner), fg: cSubtle},
-		}
-		edge := seg{s: "╭" + strings.Repeat("─", cw-2) + "╮", fg: cBorder}
-		foot := seg{s: "╰" + strings.Repeat("─", cw-2) + "╯", fg: cBorder}
-		if i > 0 {
-			out[0] += renderSegs(cBg, gap)
-			out[4] += renderSegs(cBg, gap)
-		}
-		out[0] += renderSegs(cBg, edge)
-		out[4] += renderSegs(cBg, foot)
-		for r, s := range rows {
-			if i > 0 {
-				out[r+1] += renderSegs(cBg, gap)
+		for _, t := range text {
+			l := []seg{boxSide(), pad, t}
+			if boxed {
+				l = append(l, pad, boxSide())
 			}
-			out[r+1] += renderSegs(cBg, boxSide(), seg{s: " "}, s, seg{s: " "}, boxSide())
+			lines = append(lines, l)
 		}
-	}
-	for i := range out {
-		out[i] = padTo(out[i], w)
-	}
-	return out
-}
-
-// renderCardsCompact draws the cards as three lines each, after a rule in
-// border, cw wide.
-func renderCardsCompact(cards []statCard, cw, w int) []string {
-	inner := cw - 2 // the rule and a space
-	out := make([]string, reportCardRowsCompact)
-	gap := seg{s: strings.Repeat(" ", theme.CardGap)}
-	for i, c := range cards {
-		sub := c.sub
-		if c.short != "" && len([]rune(sub)) > inner {
-			sub = c.short
+		if boxed {
+			lines = append(lines, []seg{{s: "╰" + strings.Repeat("─", cw-2*side) + "╯", fg: cBorder}})
 		}
-		rows := [3]seg{
-			{s: fit(c.label, inner), fg: cSubtle, bold: true},
-			{s: fit(c.value, inner), fg: c.fg, bold: true},
-			{s: fit(sub, inner), fg: cSubtle},
-		}
-		for r, s := range rows {
+		for r, l := range lines {
 			if i > 0 {
 				out[r] += renderSegs(cBg, gap)
 			}
-			out[r] += renderSegs(cBg, boxSide(), seg{s: " "}, s)
+			out[r] += renderSegs(cBg, l...)
 		}
 	}
 	for i := range out {
@@ -489,26 +503,62 @@ func reportRowSegs(w int, name string, nameSeg seg, hours, inv, paid, earned seg
 	return []seg{nameSeg, hours, inv, paid, earned, {s: strings.Repeat(" ", theme.ReportTrail)}}
 }
 
+// earnedCell is the EARNED column's text: the amount fitted to the column
+// with a gap before it, or "—" for none.
 func earnedCell(x float64) string {
+	if x == 0 {
+		return "—"
+	}
+	return fitMoney(x, theme.ReportColEarned-1)
+}
+
+// moneyOrDash is x in full, or "—" for none.
+func moneyOrDash(x float64) string {
 	if x == 0 {
 		return "—"
 	}
 	return formatMoney(x)
 }
 
+// hoursCell is the HOURS column's text, fitted with a gap before it.
+func hoursCell(secs int64) string { return fitHours(secs, theme.ReportColHours-1) }
+
+// tableHead is the table's lines above its rows: the title, the column
+// titles and a rule, with ▲ and ▼ when rows are hidden.
+func (m ReportsModel) tableHead(w int, above, below bool) []string {
+	head := func(s string) seg { return seg{s: s, fg: cSubtle, bold: true} }
+	lead := seg{s: strings.Repeat(" ", theme.Gutter)}
+	return []string{
+		renderSegs(cBg, seg{s: fit("BY CLIENT AND PROJECT", w), fg: cSubtle, bold: true}),
+		spread(w, cBg, append([]seg{lead}, reportRowSegs(w, "NAME", head(""), head("HOURS"), head("INVOICED"), head("PAID"), head("EARNED"))...), nil),
+		rule(w, above, below),
+	}
+}
+
+// tableFoot is the table's lines under its rows: a rule and the total.
+func (m ReportsModel) tableFoot(w int) []string {
+	rep := m.rep
+	total := reportRowSegs(w, "Total", seg{bold: true},
+		seg{s: hoursCell(rep.Seconds), bold: true},
+		seg{s: fmt.Sprintf("%d/%d", rep.Invoiced, rep.Entries), fg: cAccent, bold: true},
+		seg{s: fmt.Sprintf("%d/%d", rep.Paid, rep.Entries), fg: cGreen, bold: true},
+		seg{s: earnedCell(rep.Earned), bold: true})
+	return []string{rule(w, false, false), spread(w, cBg, append([]seg{{s: strings.Repeat(" ", theme.Gutter)}}, total...), nil)}
+}
+
+// tableFixed is how many of the table's lines aren't rows.
+func (m ReportsModel) tableFixed() int {
+	return len(m.tableHead(1, false, false)) + len(m.tableFoot(1))
+}
+
 // renderTable is the BY CLIENT AND PROJECT table, w wide: its title, the
 // column titles, the window of client and project rows, and the total.
 func (m ReportsModel) renderTable(w int) []string {
-	head := func(s string) seg { return seg{s: s, fg: cSubtle, bold: true} }
 	lead := seg{s: strings.Repeat(" ", theme.Gutter)}
-	out := []string{
-		renderSegs(cBg, seg{s: fit("BY CLIENT AND PROJECT", w), fg: cSubtle, bold: true}),
-		spread(w, cBg, append([]seg{lead}, reportRowSegs(w, "NAME", head(""), head("HOURS"), head("INVOICED"), head("PAID"), head("EARNED"))...), nil),
-	}
 	budget := m.rowsBudget()
 	start := m.offset
 	end := min(len(m.lines), start+budget)
-	out = append(out, rule(w, start > 0, end < len(m.lines)))
+	out := m.tableHead(w, start > 0, end < len(m.lines))
 	if len(m.lines) == 0 {
 		out = append(out, renderSegs(cBg, lead, seg{s: fit(truncate("No finished time in this range.", w-theme.Gutter), w-theme.Gutter), fg: cSubtle}))
 	}
@@ -520,13 +570,7 @@ func (m ReportsModel) renderTable(w int) []string {
 			out = append(out, blankLine(w))
 		}
 	}
-	rep := m.rep
-	total := reportRowSegs(w, "Total", seg{bold: true},
-		seg{s: model.FormatDuration(time.Duration(rep.Seconds) * time.Second), bold: true},
-		seg{s: fmt.Sprintf("%d/%d", rep.Invoiced, rep.Entries), fg: cAccent, bold: true},
-		seg{s: fmt.Sprintf("%d/%d", rep.Paid, rep.Entries), fg: cGreen, bold: true},
-		seg{s: earnedCell(rep.Earned), bold: true})
-	return append(out, rule(w, false, false), spread(w, cBg, append([]seg{lead}, total...), nil))
+	return append(out, m.tableFoot(w)...)
 }
 
 // renderLine draws a client row (bold) or a project row (indented, dim).
@@ -545,7 +589,7 @@ func (m ReportsModel) renderLine(l reportLine, sel bool, w int) string {
 		nameSeg, numFg, bold = seg{fg: cDim, bold: sel}, cDim, false
 	}
 	segs := reportRowSegs(w, name, nameSeg,
-		seg{s: model.FormatDuration(time.Duration(l.Seconds) * time.Second), fg: numFg, bold: bold},
+		seg{s: hoursCell(l.Seconds), fg: numFg, bold: bold},
 		seg{s: fmt.Sprintf("%d/%d", l.Invoiced, l.Entries), fg: cAccent},
 		seg{s: fmt.Sprintf("%d/%d", l.Paid, l.Entries), fg: cGreen},
 		seg{s: earnedCell(l.Earned), fg: numFg, bold: bold})
@@ -584,18 +628,25 @@ func (m ReportsModel) viewCustom(w, h int) []string {
 // ── Entries behind a row ──────────────────────────────────────────────────────
 
 // entryCols returns the entries table's column widths, for both its drawing
-// and its scrolling. TASK takes what's left.
+// and its scrolling: each fixed column is its widest usual value plus the
+// cells' padding, and TASK takes what's left. A longer value is fitted
+// (see fitHours and fitMoney), never cut mid-number.
 func (m ReportsModel) entryCols() (date, task, dur, earned, stat int) {
-	date, dur, earned, stat = 14, 12, 12, 12
-	task = usableWidth(m.width) - (theme.Gutter + date + dur + earned + stat)
-	if task < 20 {
-		// Narrow terminal: tighten the fixed columns to their widest
-		// content ("Sep 10, 2026", "12:34:56", "$1234.56", "◐ invoiced")
-		// before squeezing TASK, so no row wraps.
-		date, dur, earned, stat = 13, 10, 10, 11
-		task = max(8, usableWidth(m.width)-(theme.Gutter+date+dur+earned+stat))
-	}
+	pad := StyleTableRow.GetHorizontalFrameSize()
+	date = lipgloss.Width("Sep 30, 2026") + pad
+	dur = lipgloss.Width(model.FormatDuration(99*time.Hour+59*time.Minute+59*time.Second)) + pad
+	earned = lipgloss.Width(formatMoney(9999.99)) + pad
+	stat = lipgloss.Width(theme.GlyphInvoiced+" invoiced") + pad
+	task = max(1, usableWidth(m.width)-(theme.Gutter+date+dur+earned+stat))
 	return date, task, dur, earned, stat
+}
+
+// entryEarned is an entry's earnings fitted to w, or "—" with no rate.
+func entryEarned(e *model.Entry, now time.Time, w int) string {
+	if x, ok := earned(e, now); ok {
+		return fitMoney(x, w)
+	}
+	return "—"
 }
 
 // renderEntryDetail shows the selected entry's start and end, notes and
@@ -641,7 +692,7 @@ func (m *ReportsModel) clampEntriesOffset() {
 // renderEntriesView is the entries behind the selected row, newest first,
 // with the selected entry's details under them.
 func (m ReportsModel) renderEntriesView() string {
-	l := m.selectedLine()
+	l := m.openLine()
 	if l == nil {
 		return m.renderReport()
 	}
@@ -651,7 +702,7 @@ func (m ReportsModel) renderEntriesView() string {
 	}
 	header := StyleTitle.Render(title) +
 		StyleMuted.Render("  ·  ") +
-		StyleMuted.Render(model.FormatDuration(time.Duration(l.Seconds)*time.Second)+"  ·  "+earnedCell(l.Earned)+"  ·  "+rangeLabel(m.rng))
+		StyleMuted.Render(model.FormatDuration(time.Duration(l.Seconds)*time.Second)+"  ·  "+moneyOrDash(l.Earned)+"  ·  "+rangeLabel(m.rng))
 	entries := m.selectedEntries()
 	if len(entries) == 0 {
 		return header + "\n\n" + StyleMuted.Render("No entries for this period.")
@@ -671,6 +722,7 @@ func (m ReportsModel) renderEntriesView() string {
 	end := min(len(entries), start+m.entriesRowsBudget())
 	rows := []string{hdr, rule(totalW, start > 0, end < len(entries))}
 	now := m.clock()
+	pad := StyleTableRow.GetHorizontalFrameSize()
 	for i := start; i < end; i++ {
 		e := entries[i]
 		sel := i == m.entriesCursor
@@ -682,8 +734,8 @@ func (m ReportsModel) renderEntriesView() string {
 		rows = append(rows, RowPrefix(sel)+
 			base.Width(colDate).Render(e.StartTime.Local().Format("Jan 2, 2006"))+
 			base.Width(colTask).Render(truncate(e.Task, colTask-3))+
-			base.Width(colDur).Align(lipgloss.Right).Render(model.FormatDuration(e.Duration()))+
-			base.Width(colEarned).Align(lipgloss.Right).Render(earnedText(e, now))+
+			base.Width(colDur).Align(lipgloss.Right).Render(fitHours(int64(e.Duration()/time.Second), colDur-pad))+
+			base.Width(colEarned).Align(lipgloss.Right).Render(entryEarned(e, now, colEarned-pad))+
 			lipgloss.NewStyle().Foreground(statFg).Background(rowBg).Padding(0, 1).Width(colStatus).Render(statText))
 	}
 	detail := ""

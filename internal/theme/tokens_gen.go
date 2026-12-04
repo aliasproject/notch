@@ -235,3 +235,11 @@ const ReportTrail = 2
 // ReportIndent (tui-report-indent). TUI: how far a project's name sits in
 // from its client's in the Reports table.
 const ReportIndent = 2
+
+// CardPad (tui-card-pad). TUI: blank columns inside a Reports stat card's
+// border, on each side of its text.
+const CardPad = 1
+
+// ReportMinRows (tui-report-min-rows). TUI: the fewest client and project
+// rows the Reports table keeps; the hours bars go before it gets fewer.
+const ReportMinRows = 3

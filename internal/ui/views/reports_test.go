@@ -249,8 +249,8 @@ func TestReports_StatCardsShowTheReport(t *testing.T) {
 	// Each card's value is the report's, formatted.
 	cards := m.statCards()
 	for i, want := range []string{model.FormatDuration(time.Duration(rep.Seconds) * time.Second), formatMoney(rep.Earned), formatMoney(rep.Outstanding), formatMoney(rep.Unbilled)} {
-		if cards[i].value != want {
-			t.Errorf("card %s = %q, want %q", cards[i].label, cards[i].value, want)
+		if got := cards[i].value(20); got != want {
+			t.Errorf("card %s = %q, want %q", cards[i].label, got, want)
 		}
 	}
 }
@@ -455,7 +455,7 @@ func TestReports_ShortTerminalKeepsTableRows(t *testing.T) {
 	if m.compactChartRows() != 0 || strings.Contains(ansi.Strip(m.View()), "BY DAY") {
 		t.Errorf("at 90×18 the bars should go:\n%s", ansi.Strip(m.View()))
 	}
-	if m.rowsBudget() < minReportRows {
+	if m.rowsBudget() < theme.ReportMinRows {
 		t.Errorf("rows budget %d", m.rowsBudget())
 	}
 	if n := len(plainLines(m.View())); n > 16 {
@@ -472,6 +472,7 @@ func TestReports_ShortTerminalKeepsTableRows(t *testing.T) {
 // ── Export ────────────────────────────────────────────────────────────────────
 
 func TestReports_ExportCSV(t *testing.T) {
+	isolateExports(t)
 	dir := t.TempDir()
 	t.Setenv("XDG_DOWNLOAD_DIR", dir)
 	m, _ := sampleReports(t, 140, 36)
@@ -541,17 +542,17 @@ func TestReports_ExportNamesAndFolder(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DOWNLOAD_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if d, _ := exportDir(); d != home {
+	if d := firstExportDir(t); d != home {
 		t.Errorf("with no Downloads, exports go home: %q", d)
 	}
 	os.Mkdir(filepath.Join(home, "Downloads"), 0o755)
-	if d, _ := exportDir(); d != filepath.Join(home, "Downloads") {
+	if d := firstExportDir(t); d != filepath.Join(home, "Downloads") {
 		t.Errorf("~/Downloads: %q", d)
 	}
 	os.MkdirAll(filepath.Join(home, ".config"), 0o755)
 	os.Mkdir(filepath.Join(home, "Téléchargements"), 0o755)
 	os.WriteFile(filepath.Join(home, ".config", "user-dirs.dirs"), []byte("# xdg\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n"), 0o644)
-	if d, _ := exportDir(); d != filepath.Join(home, "Téléchargements") {
+	if d := firstExportDir(t); d != filepath.Join(home, "Téléchargements") {
 		t.Errorf("user-dirs.dirs: %q", d)
 	}
 	if got := tildePath(filepath.Join(home, "Downloads", "x.csv")); got != "~/Downloads/x.csv" {
@@ -709,4 +710,220 @@ func TestEntryCols_RowWidthMatchesDivider(t *testing.T) {
 			t.Errorf("width %d: entry row is %d wide, want %d", w, got, usableWidth(w))
 		}
 	}
+}
+
+func firstExportDir(t *testing.T) string {
+	t.Helper()
+	dirs, err := exportDirs()
+	if err != nil || len(dirs) == 0 {
+		t.Fatalf("exportDirs: %v %v", dirs, err)
+	}
+	return dirs[0]
+}
+
+// ── Review round 1 ────────────────────────────────────────────────────────────
+
+// A preset is as of now: a tab left open into a new week moves on at the
+// next reload. A custom range stays put.
+func TestReports_PresetsMoveWithTheClock(t *testing.T) {
+	isolateExports(t)
+	m, d := sampleReports(t, 140, 36)
+	later := time.Date(2026, 12, 8, 9, 0, 0, 0, time.Local) // the next Tuesday
+	m.now = func() time.Time { return later }
+	m, _ = m.Update(m.loadCmd()())
+	if want := (report.Range{From: "2026-12-07", To: "2026-12-08"}); m.rng != want || m.rep.Range != want {
+		t.Errorf("This week after the clock moved on: %+v, want %+v", m.rng, want)
+	}
+	if !strings.Contains(plainLines(m.View())[0], "Dec 7 – Dec 8, 2026") {
+		t.Errorf("range line: %q", plainLines(m.View())[0])
+	}
+	if msg := m.exportCmd()(); !strings.Contains(fmt.Sprint(msg), "Nothing to export") {
+		t.Errorf("the export should be for the new week, which is empty: %v", msg)
+	}
+
+	m = pressReports(m, runeKey('f'))
+	m.fromInput.SetValue("2026-11-30")
+	m.toInput.SetValue("2026-12-01")
+	m = pressReports(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m.now = func() time.Time { return later.AddDate(0, 1, 0) }
+	m, _ = m.Update(NewReports(d).loadCmd()())
+	if want := (report.Range{From: "2026-11-30", To: "2026-12-01"}); m.rng != want {
+		t.Errorf("a custom range moved with the clock: %+v", m.rng)
+	}
+}
+
+// The cursor and the entries list follow their row by its IDs across a
+// reload, not its index; when the row goes, the list closes and says so.
+func TestReports_ReloadKeepsTheRowAndEntry(t *testing.T) {
+	m, d := sampleReports(t, 140, 36)
+	reload := func(m ReportsModel) (ReportsModel, tea.Cmd) { return m.Update(m.loadCmd()()) }
+
+	// Website rebuild, then its older entry (Wednesday's).
+	m = pressReports(m, runeKey('j'), runeKey('j'), runeKey('j'), runeKey('j'))
+	if l := m.selectedLine(); l == nil || l.name != "Website rebuild" {
+		t.Fatalf("selected %+v", m.selectedLine())
+	}
+	m = pressReports(m, tea.KeyMsg{Type: tea.KeyEnter}, runeKey('j'))
+	want := m.selectedEntry()
+	if want == nil || want.StartTime.Day() != 2 {
+		t.Fatalf("selected entry %+v", want)
+	}
+
+	// A new client sorts first and shifts every row down by two.
+	c, _ := d.CreateClient("Aardvark", 50)
+	p, _ := d.CreateProject(c.ID, "Logo")
+	start := time.Date(2026, 12, 1, 8, 0, 0, 0, time.Local)
+	end := start.Add(time.Hour)
+	if _, err := d.AddEntry(p.ID, "Sketches", "", start, &end); err != nil {
+		t.Fatal(err)
+	}
+	m, cmd := reload(m)
+	if cmd != nil || m.mode != reportsModeEntries {
+		t.Fatalf("the list should stay open, mode %v", m.mode)
+	}
+	if l := m.openLine(); l == nil || l.name != "Website rebuild" {
+		t.Errorf("the list slid onto %+v", l)
+	}
+	if e := m.selectedEntry(); e == nil || e.ID != want.ID {
+		t.Errorf("the entry cursor slid onto %+v", e)
+	}
+	if l := m.selectedLine(); l == nil || l.name != "Website rebuild" {
+		t.Errorf("the table cursor slid onto %+v", l)
+	}
+	// e edits the entry that's selected, not its old index's.
+	m, cmd = m.Update(runeKey('e'))
+	m, _ = m.Update(cmd())
+	if m.editForm.entryID != want.ID {
+		t.Errorf("e opened entry %d, want %d", m.editForm.entryID, want.ID)
+	}
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Booking app's one entry moves to Brand refresh: its row goes.
+	m = pressReports(m, tea.KeyMsg{Type: tea.KeyEsc}, runeKey('j'))
+	m = pressReports(m, tea.KeyMsg{Type: tea.KeyEsc})
+	for m.selectedLine().name != "Booking app" {
+		m = pressReports(m, runeKey('k'))
+	}
+	m = pressReports(m, tea.KeyMsg{Type: tea.KeyEnter})
+	e := m.selectedEntry()
+	var brand int64
+	for _, l := range m.lines {
+		if l.name == "Brand refresh" {
+			brand = l.projectID
+		}
+	}
+	e2 := *e
+	e2.ProjectID, e2.Project = brand, nil
+	if err := d.UpdateEntry(&e2); err != nil {
+		t.Fatal(err)
+	}
+	m, cmd = reload(m)
+	if m.mode != reportsModeView {
+		t.Errorf("the list should close when its row goes, mode %v", m.mode)
+	}
+	if cmd == nil || cmd() != ErrMsg(errRowGone) {
+		t.Errorf("it should say why")
+	}
+}
+
+// An entry gone by the time the edit form loads says so on the status
+// line.
+func TestReports_EditGoneEntrySaysSo(t *testing.T) {
+	m, _ := sampleReports(t, 140, 36)
+	m, cmd := m.Update(reportsOpenEditMsg{entryID: 9999})
+	if m.mode == reportsModeEditEntry || cmd == nil {
+		t.Fatalf("mode %v cmd %v", m.mode, cmd)
+	}
+	if msg, ok := cmd().(ErrMsg); !ok || !strings.Contains(string(msg), "gone") {
+		t.Errorf("got %v", msg)
+	}
+}
+
+func TestReports_ExportIsPrivateAndSkipsUnwritableFolders(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	home := t.TempDir()
+	locked := filepath.Join(home, "locked")
+	os.Mkdir(locked, 0o555)
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	os.Mkdir(filepath.Join(home, "Downloads"), 0o755)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DOWNLOAD_DIR", locked)
+
+	m, _ := sampleReports(t, 140, 36)
+	msg, ok := m.exportCmd()().(StatusMsg)
+	if !ok || !strings.Contains(string(msg), "~/Downloads/") {
+		t.Fatalf("export: %v", msg)
+	}
+	fi, err := os.Stat(filepath.Join(home, "Downloads", "notch-2026-11-30-to-2026-12-03.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Errorf("mode %o, want 600", perm)
+	}
+}
+
+func TestReports_UserDirsQuotesAndComments(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	os.MkdirAll(filepath.Join(home, ".config"), 0o755)
+	for body, want := range map[string]string{
+		"XDG_DOWNLOAD_DIR='$HOME/dl one'\n":                                       home + "/dl one",
+		"# XDG_DOWNLOAD_DIR=\"$HOME/no\"\nXDG_DOWNLOAD_DIR=\"$HOME/dl\" # mine\n": home + "/dl",
+		"export XDG_DOWNLOAD_DIR=$HOME/bare # note\n":                             home + "/bare",
+		"XDG_MUSIC_DIR=\"$HOME/Music\"\n":                                         "",
+	} {
+		os.WriteFile(filepath.Join(home, ".config", "user-dirs.dirs"), []byte(body), 0o644)
+		if got := userDirsDownload(home); got != want {
+			t.Errorf("%q: got %q, want %q", body, got, want)
+		}
+	}
+}
+
+// Amounts too wide for their cell drop the cents, then go compact (as in
+// the entries list's EARNED); they're never cut with an ellipsis.
+func TestReports_LargeAmountsAreNeverCut(t *testing.T) {
+	for _, w := range []int{64, 90} {
+		d := newTestDB(t)
+		c, _ := d.CreateClient("Megacorp", 912_345.67)
+		p, _ := d.CreateProject(c.ID, "Merger")
+		start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.Local)
+		end := start.Add(3 * time.Hour)
+		if _, err := d.AddEntry(p.ID, "Due diligence", "", start, &end); err != nil {
+			t.Fatal(err)
+		}
+		m := NewReports(d)
+		m.now = func() time.Time { return reportsNow }
+		m.SetSize(w, 28)
+		m, _ = m.Update(m.loadCmd()())
+		m = pressReports(m, runeKey('w'))
+		view := ansi.Strip(m.View())
+		if regexp.MustCompile(`[\d$,.]…`).MatchString(view) {
+			t.Errorf("%d: an amount was cut:\n%s", w, view)
+		}
+		// The table's EARNED drops the cents.
+		for _, want := range []string{"$2,737,037  "} {
+			if !strings.Contains(view, want) {
+				t.Errorf("%d: missing %q:\n%s", w, want, view)
+			}
+		}
+		m = pressReports(m, tea.KeyMsg{Type: tea.KeyEnter})
+		if v := ansi.Strip(m.View()); regexp.MustCompile(`[\d$,.]…`).MatchString(v) || !strings.Contains(v, "$2.7M") {
+			t.Errorf("%d: entries view:\n%s", w, v)
+		}
+	}
+}
+
+// isolateExports points every folder an export could use at a temp dir, so
+// a test (or a broken build of one) never writes to the real downloads.
+func isolateExports(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DOWNLOAD_DIR", home)
+	return home
 }

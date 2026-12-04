@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/aliasproject/notch/internal/model"
 	"github.com/aliasproject/notch/internal/report"
@@ -38,18 +39,39 @@ func (m ReportsModel) exportCmd() tea.Cmd {
 // errNoEntries is exportCSV's answer for a range with nothing in it.
 var errNoEntries = errors.New("no finished entries in this range")
 
-// exportCSV writes entries to a new file in exportDir named for the range,
-// and returns its path. It never overwrites: when the name is taken it
-// adds " (2)", " (3)"… before the extension.
+// exportCSV writes entries to a new file named for the range in the
+// first export folder it can write to, and returns its path. It never
+// overwrites: when the name is taken it adds " (2)", " (3)"… before the
+// extension. The file is private to the user (0600): it holds clients'
+// earnings and notes.
 func exportCSV(entries []*model.Entry, r report.Range) (string, error) {
 	if len(entries) == 0 {
 		return "", errNoEntries
 	}
-	dir, err := exportDir()
+	dirs, err := exportDirs()
 	if err != nil {
 		return "", err
 	}
-	base := exportName(r)
+	var firstErr error
+	for _, dir := range dirs {
+		path, err := exportTo(dir, exportName(r), entries)
+		if err == nil {
+			return path, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		// A folder we can't write to (or a read-only disk): try the next.
+		if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.EROFS) {
+			return "", err
+		}
+	}
+	return "", firstErr
+}
+
+// exportTo writes entries to a new file base.csv in dir, or base (2).csv
+// and so on when that's taken.
+func exportTo(dir, base string, entries []*model.Entry) (string, error) {
 	for n := 1; n < 1000; n++ {
 		name := base + ".csv"
 		if n > 1 {
@@ -58,7 +80,7 @@ func exportCSV(entries []*model.Entry, r report.Range) (string, error) {
 		path := filepath.Join(dir, name)
 		// O_EXCL: fail rather than overwrite, even if another process
 		// makes the file between the check and the write.
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
@@ -97,10 +119,10 @@ func exportName(r report.Range) string {
 	return "notch-" + r.From + "-to-" + r.To
 }
 
-// exportDir is where exports go: the XDG download folder ($XDG_DOWNLOAD_DIR,
-// or XDG_DOWNLOAD_DIR in user-dirs.dirs), else ~/Downloads, else the home
-// folder, whichever exists first.
-func exportDir() (string, error) {
+// exportDirs is where exports can go, in order: the XDG download folder
+// ($XDG_DOWNLOAD_DIR, or XDG_DOWNLOAD_DIR in user-dirs.dirs), then
+// ~/Downloads, then the home folder; each only if it exists.
+func exportDirs() ([]string, error) {
 	home, homeErr := os.UserHomeDir()
 	var candidates []string
 	if d := os.Getenv("XDG_DOWNLOAD_DIR"); d != "" {
@@ -112,22 +134,30 @@ func exportDir() (string, error) {
 	if homeErr == nil {
 		candidates = append(candidates, filepath.Join(home, "Downloads"), home)
 	}
+	var out []string
+	seen := map[string]bool{}
 	for _, d := range candidates {
-		if !filepath.IsAbs(d) {
+		if !filepath.IsAbs(d) || seen[d] {
 			continue
 		}
+		seen[d] = true
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
-			return d, nil
+			out = append(out, d)
 		}
 	}
-	if homeErr != nil {
-		return "", homeErr
+	if len(out) == 0 {
+		if homeErr != nil {
+			return nil, homeErr
+		}
+		return nil, fmt.Errorf("no downloads or home folder to save to")
 	}
-	return "", fmt.Errorf("no downloads or home folder to save to")
+	return out, nil
 }
 
 // userDirsDownload reads XDG_DOWNLOAD_DIR from user-dirs.dirs in the XDG
-// config folder, or "" if it isn't set there.
+// config folder, or "" if it isn't set there. The file is shell syntax:
+// comment lines, an optional export, and a value in double quotes, single
+// quotes or none, maybe followed by a comment.
 func userDirsDownload(home string) string {
 	cfg := os.Getenv("XDG_CONFIG_HOME")
 	if cfg == "" || !filepath.IsAbs(cfg) {
@@ -141,15 +171,36 @@ func userDirsDownload(home string) string {
 		return ""
 	}
 	defer f.Close()
+	found := ""
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		k, v, ok := strings.Cut(strings.TrimSpace(sc.Text()), "=")
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		k, v, ok := strings.Cut(line, "=")
 		if !ok || strings.TrimSpace(k) != "XDG_DOWNLOAD_DIR" {
 			continue
 		}
-		return expandHome(strings.Trim(strings.TrimSpace(v), `"`), home)
+		found = expandHome(shellWord(strings.TrimSpace(v)), home) // the last one wins, as in a shell
 	}
-	return ""
+	return found
+}
+
+// shellWord is the first word of v: the text inside its quotes when it
+// starts with " or ', else up to a space or #.
+func shellWord(v string) string {
+	if v != "" && (v[0] == '"' || v[0] == '\'') {
+		if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
+			return v[1 : 1+end]
+		}
+		return v[1:]
+	}
+	if i := strings.IndexAny(v, " \t#"); i >= 0 {
+		return v[:i]
+	}
+	return v
 }
 
 // expandHome replaces a leading $HOME or ~ with home.

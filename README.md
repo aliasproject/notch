@@ -306,7 +306,7 @@ The Reports tab covers the finished entries that started in the chosen range (th
 - **By day** — hours as bars, each with its hours written under it; a range with more days than fit shows a bar per week, month or year instead
 - **By client and project** — each client, with its projects under it: hours, how many entries are invoiced and paid, and earned (hours × the client's current rate)
 
-`e` exports the range's entries as CSV, the same rows as `notch report --csv`, to your downloads folder (`XDG_DOWNLOAD_DIR`, else `~/Downloads`, else your home folder). The file is named for the range, such as `notch-2026-11-30-to-2026-12-03.csv`; if that name is taken, the export gets ` (2)`, ` (3)` and so on, so it never overwrites a file. The status line shows where it went.
+`e` exports the range's entries as CSV, the same rows as `notch report --csv`, to your downloads folder (`XDG_DOWNLOAD_DIR`, else `~/Downloads`, else your home folder, skipping one it can't write to). Only you can read the file, since it holds earnings and notes. It is named for the range, such as `notch-2026-11-30-to-2026-12-03.csv`; if that name is taken, the export gets ` (2)`, ` (3)` and so on, so it never overwrites a file. The status line shows where it went.
 
 ---
 

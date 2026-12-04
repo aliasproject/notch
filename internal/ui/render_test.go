@@ -173,3 +173,49 @@ func TestRenderReportsSample(t *testing.T) {
 		}
 	}
 }
+
+// runCmd runs cmd and every command a batch holds, and feeds their
+// messages to m.
+func runCmd(m AppModel, cmd tea.Cmd) AppModel {
+	if cmd == nil {
+		return m
+	}
+	switch msg := cmd().(type) {
+	case nil:
+	case tea.BatchMsg:
+		for _, c := range msg {
+			m = runCmd(m, c)
+		}
+	default:
+		u, _ := m.Update(msg)
+		m = u.(AppModel)
+	}
+	return m
+}
+
+// A write from another process (dbWatch) reloads the Reports tab too, so
+// it and its export show the database as it is now.
+func TestDBWatch_ReloadsReports(t *testing.T) {
+	m := sampleApp(t, 140, 40)
+	m.dbWatch = nil // no watcher to wait on in the test
+	u, cmd := m.Update(runeKey('4'))
+	m = runCmd(u.(AppModel), cmd)
+	u, cmd = m.Update(runeKey('a')) // all time, whatever today's date
+	m = runCmd(u.(AppModel), cmd)
+	before := strings.Count(plainText(m.View()), "Late addition")
+	c, err := m.db.CreateClient("Late addition", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := m.db.CreateProject(c.ID, "Late addition project")
+	start := time.Now().Add(-2 * time.Hour)
+	end := start.Add(time.Hour)
+	if _, err := m.db.AddEntry(p.ID, "from the CLI", "", start, &end); err != nil {
+		t.Fatal(err)
+	}
+	u, cmd = m.Update(dbWatchMsg{})
+	m = runCmd(u.(AppModel), cmd)
+	if after := strings.Count(plainText(m.View()), "Late addition"); before != 0 || after == 0 {
+		t.Errorf("Reports should show the new client after dbWatch (before %d, after %d):\n%s", before, after, plainText(m.View()))
+	}
+}

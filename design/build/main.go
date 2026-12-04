@@ -357,6 +357,8 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		{"tui-report-col-earned", "ReportColEarned"},
 		{"tui-report-trail", "ReportTrail"},
 		{"tui-report-indent", "ReportIndent"},
+		{"tui-card-pad", "CardPad"},
+		{"tui-report-min-rows", "ReportMinRows"},
 	} {
 		v, err := integer(t.Spacing, c.token)
 		if err != nil {
