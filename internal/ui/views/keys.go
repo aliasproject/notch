@@ -18,7 +18,7 @@ type keyGroup struct {
 // keyGroups lists every key by where it works.
 func keyGroups() []keyGroup {
 	return []keyGroup{
-		{"Everywhere", []Hotkey{{"1 2 3 4", "switch tab"}, {"?", "this help"}, {"q", "quit"}}},
+		{"Everywhere", []Hotkey{{"1 2 3", "switch tab"}, {"?", "this help"}, {"q", "quit"}}},
 		{"Timers", []Hotkey{
 			{"n", "new timer"}, {"space", "start / stop"}, {"r", "resume entry"},
 			{"e", "edit"}, {"i", "toggle invoiced"}, {"p", "toggle paid"},
@@ -28,8 +28,10 @@ func keyGroups() []keyGroup {
 			{"t", "today"}, {"y", "yesterday"}, {"w", "this week"},
 			{"m", "this month"}, {"a", "all time"}, {"f", "custom range"},
 		}},
-		{"Projects", []Hotkey{{"n", "new project"}, {"e", "edit"}, {"d", "delete"}}},
-		{"Clients", []Hotkey{{"n", "new client"}, {"e", "edit"}, {"d", "delete"}}},
+		{"Clients", []Hotkey{
+			{"n", "new client"}, {"a", "add project"}, {"e", "edit"},
+			{"d", "delete"}, {"→ enter", "projects"}, {"← esc", "back to clients"},
+		}},
 		{"Reports", []Hotkey{
 			{"enter", "show entries"}, {"e", "edit entry"}, {"f", "custom range"},
 			{"t w m", "day, week, month"}, {"y a", "year, all time"},

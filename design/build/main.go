@@ -335,6 +335,7 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		{"tui-hero-rows", "HeroRows"},
 		{"tui-hero-rows-compact", "HeroRowsCompact"},
 		{"tui-modal-width", "ModalWidth"},
+		{"tui-modal-width-narrow", "ModalWidthNarrow"},
 		{"tui-modal-indent", "ModalIndent"},
 		{"tui-modal-label", "ModalLabel"},
 		{"tui-suggest-width", "SuggestWidth"},
@@ -347,6 +348,14 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		{"tui-modal-min-width", "ModalMinWidth"},
 		{"tui-strip-min", "StripMin"},
 		{"tui-field-width", "FieldWidth"},
+		{"tui-client-name-min", "ClientNameMin"},
+		{"tui-client-col-rate", "ClientColRate"},
+		{"tui-client-col-hours", "ClientColHours"},
+		{"tui-client-col-earned", "ClientColEarned"},
+		{"tui-client-col-unbilled", "ClientColUnbilled"},
+		{"tui-client-pane-earned", "ClientPaneEarned"},
+		{"tui-client-pane-label", "ClientPaneLabel"},
+		{"tui-client-pane-gap", "ClientPaneGap"},
 	} {
 		v, err := integer(t.Spacing, c.token)
 		if err != nil {

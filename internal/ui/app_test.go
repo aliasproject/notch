@@ -94,9 +94,8 @@ func TestTabSwitching(t *testing.T) {
 		key  rune
 		want int
 	}{
-		{'2', TabProjects},
-		{'3', TabClients},
-		{'4', TabReports},
+		{'2', TabClients},
+		{'3', TabReports},
 		{'1', TabTimers},
 	}
 	for _, c := range cases {
@@ -459,7 +458,7 @@ func TestRenderTopBar_PillHasPriority(t *testing.T) {
 	m := sampleApp(t, 140, 40)
 	for _, w := range []int{MinWidth, 70, 80, 100, 140} {
 		m.width = w
-		for _, tab := range []int{TabTimers, TabProjects, TabReports} {
+		for _, tab := range []int{TabTimers, TabClients, TabReports} {
 			m.activeTab = tab
 			lines := strings.Split(plainText(m.renderTopBar()), "\n")
 			if got := lipgloss.Width(lines[0]); got != w {
@@ -481,7 +480,7 @@ func TestRenderTopBar_PillHasPriority(t *testing.T) {
 		}
 	}
 	m.width, m.activeTab = 140, TabTimers
-	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, "◷ notch") || !strings.Contains(bar, "2 Projects") || !strings.Contains(bar, "Pricing page layout") {
+	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, "◷ notch") || !strings.Contains(bar, "2 Clients") || !strings.Contains(bar, "Pricing page layout") {
 		t.Errorf("a wide bar should keep everything: %q", bar)
 	}
 }
