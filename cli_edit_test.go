@@ -1,0 +1,169 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aliasproject/notch/internal/db"
+)
+
+// TestMain lets a test run the notch CLI in a child process: with
+// NOTCH_TEST_CLI=1 the test binary acts as notch itself. The CLI exits
+// the process on errors, so it can't run in the test's own.
+func TestMain(m *testing.M) {
+	if os.Getenv("NOTCH_TEST_CLI") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// notchCLI runs `notch args...` against the database at dbPath and
+// returns stdout, stderr and whether it exited 0.
+func notchCLI(t *testing.T, dbPath string, args ...string) (string, string, bool) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), "NOTCH_TEST_CLI=1", "NOTCH_DB="+dbPath)
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if err != nil {
+		if _, ok := err.(*exec.ExitError); !ok {
+			t.Fatalf("run notch %v: %v", args, err)
+		}
+	}
+	return out.String(), errOut.String(), err == nil
+}
+
+// seedTask creates entries 1..n (stopped) of task "build" on a fresh
+// database's project, plus entry n+1 of task "other", and returns the
+// database path and the project's ID.
+func seedTask(t *testing.T, n int) (string, int64) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "notch.db")
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer d.Close()
+	c, err := d.CreateClient("Acme Co", 85)
+	if err != nil {
+		t.Fatalf("CreateClient: %v", err)
+	}
+	p, err := d.CreateProject(c.ID, "Website")
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	for i := 0; i <= n; i++ {
+		task := "build"
+		if i == n {
+			task = "other"
+		}
+		e, err := d.StartEntry(p.ID, task)
+		if err != nil {
+			t.Fatalf("StartEntry: %v", err)
+		}
+		if err := d.StopEntry(e.ID); err != nil {
+			t.Fatalf("StopEntry: %v", err)
+		}
+	}
+	return path, p.ID
+}
+
+func decodeEntries(t *testing.T, s string) []entryOutput {
+	t.Helper()
+	var out []entryOutput
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		t.Fatalf("decode %q: %v", s, err)
+	}
+	return out
+}
+
+func TestEditBilling_OneEntry(t *testing.T) {
+	path, _ := seedTask(t, 2)
+
+	_, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--paid")
+	if ok || !strings.Contains(stderr, "must be invoiced before it can be paid") {
+		t.Fatalf("--paid on an uninvoiced entry: ok=%v stderr=%q, want an error", ok, stderr)
+	}
+
+	stdout, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--invoiced", "--paid", "-json")
+	if !ok {
+		t.Fatalf("--invoiced --paid: %s", stderr)
+	}
+	var e entryOutput
+	if err := json.Unmarshal([]byte(stdout), &e); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if e.ID != 1 || !e.Invoiced || !e.Paid {
+		t.Fatalf("-json = %+v, want entry 1 invoiced and paid", e)
+	}
+
+	stdout, stderr, ok = notchCLI(t, path, "edit", "--id", "1", "--invoiced=false", "-json")
+	if !ok {
+		t.Fatalf("--invoiced=false: %s", stderr)
+	}
+	if err := json.Unmarshal([]byte(stdout), &e); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if e.Invoiced || e.Paid {
+		t.Fatalf("-json = %+v, want un-invoicing to clear paid too", e)
+	}
+
+	// Entry 2 is untouched throughout.
+	stdout, _, _ = notchCLI(t, path, "entries", "--project", "1", "--task", "build", "-json")
+	for _, x := range decodeEntries(t, stdout) {
+		if x.ID == 2 && (x.Invoiced || x.Paid) {
+			t.Errorf("entry 2 = %+v, want it untouched", x)
+		}
+	}
+}
+
+func TestEditBilling_WholeTask(t *testing.T) {
+	path, project := seedTask(t, 2)
+	pid := "1"
+	if project != 1 {
+		t.Fatalf("project ID = %d, want 1", project)
+	}
+
+	_, stderr, ok := notchCLI(t, path, "edit", "--from-project", pid, "--from-task", "build", "--paid")
+	if ok || !strings.Contains(stderr, "must be invoiced") {
+		t.Fatalf("--paid on uninvoiced entries: ok=%v stderr=%q, want an error", ok, stderr)
+	}
+
+	stdout, stderr, ok := notchCLI(t, path, "edit", "--from-project", pid, "--from-task", "build", "--invoiced", "-json")
+	if !ok {
+		t.Fatalf("--invoiced: %s", stderr)
+	}
+	got := decodeEntries(t, stdout)
+	if len(got) != 2 {
+		t.Fatalf("-json listed %d entries, want the task's 2", len(got))
+	}
+	for _, x := range got {
+		if !x.Invoiced || x.Paid {
+			t.Errorf("entry %d = %+v, want invoiced, not paid", x.ID, x)
+		}
+	}
+
+	// Rename and mark paid in one call: billing applies to the renamed entries.
+	stdout, stderr, ok = notchCLI(t, path, "edit", "--from-project", pid, "--from-task", "build", "--task", "build v2", "--paid")
+	if !ok || strings.TrimSpace(stdout) != "updated 2 entries" {
+		t.Fatalf("rename + --paid: ok=%v stdout=%q stderr=%q", ok, stdout, stderr)
+	}
+	stdout, _, _ = notchCLI(t, path, "entries", "--project", pid, "--task", "build v2", "-json")
+	for _, x := range decodeEntries(t, stdout) {
+		if !x.Invoiced || !x.Paid {
+			t.Errorf("entry %d = %+v, want invoiced and paid", x.ID, x)
+		}
+	}
+	stdout, _, _ = notchCLI(t, path, "entries", "--project", pid, "--task", "other", "-json")
+	for _, x := range decodeEntries(t, stdout) {
+		if x.Invoiced || x.Paid {
+			t.Errorf("other task's entry %d = %+v, want it untouched", x.ID, x)
+		}
+	}
+}

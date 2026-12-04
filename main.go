@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -391,20 +392,9 @@ func runEntries(args []string) {
 	if *jsonOut {
 		out := make([]entryOutput, len(entries))
 		for i, e := range entries {
-			out[i] = entryOutput{
-				ID: e.ID, StartTime: e.StartTime.Format(time.RFC3339),
-				DurationSeconds: int64(e.Duration() / time.Second),
-				Invoiced:        e.Invoiced, Paid: e.Paid, Notes: e.Notes,
-			}
-			if e.EndTime != nil {
-				out[i].EndTime = e.EndTime.Format(time.RFC3339)
-			}
+			out[i] = toEntryOutput(e)
 		}
-		b, err := json.Marshal(out)
-		if err != nil {
-			panic(err) // entryOutput is a flat struct of strings/ints/bools -- cannot fail
-		}
-		fmt.Println(string(b))
+		printJSON(out)
 		return
 	}
 
@@ -520,6 +510,12 @@ func runStop(args []string) {
 // existing pairing if the result matches one. Only --task/--client-name/
 // --project-name apply there; per-entry fields (--start/--end/--notes)
 // are rejected.
+//
+// Both modes take --invoiced and --paid (true or false), with the TUI's
+// rules (db.SetEntryBilling): un-invoicing also clears paid, and paid
+// needs invoiced. They're applied before any other change, so a rejected
+// --paid leaves everything as it was. -json prints the result: the entry,
+// or every entry of the task afterwards.
 func runEdit(args []string) {
 	fs := flag.NewFlagSet("edit", flag.ExitOnError)
 	entryID := fs.Int64("id", 0, "entry ID to edit (default: the currently-running entry)")
@@ -531,10 +527,30 @@ func runEdit(args []string) {
 	notes := fs.String("notes", "", "new notes; pass --notes \"\" to clear them")
 	start := fs.String("start", "", "new start time: RFC3339 or local \"YYYY-MM-DD HH:MM\"")
 	end := fs.String("end", "", "new end time (stops a running entry at that time): RFC3339 or local \"YYYY-MM-DD HH:MM\"")
+	invoiced := fs.Bool("invoiced", false, "mark invoiced (--invoiced=false to un-invoice, which also clears paid)")
+	paid := fs.Bool("paid", false, "mark paid (--paid=false to clear); the entry must be invoiced, or pass --invoiced too")
+	jsonOut := fs.Bool("json", false, "print the edited entry (or the task's entries) as JSON")
 	fs.Parse(args)
 
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
+	// nil = leave as it is.
+	var setInvoiced, setPaid *bool
+	if given["invoiced"] {
+		setInvoiced = invoiced
+	}
+	if given["paid"] {
+		setPaid = paid
+	}
+	billingErr := func(err error) {
+		if errors.Is(err, db.ErrPaidNotInvoiced) {
+			fmt.Fprintln(os.Stderr, "error: an entry must be invoiced before it can be paid -- add --invoiced")
+		} else {
+			fmt.Fprintf(os.Stderr, "error updating invoiced/paid: %v\n", err)
+		}
+		os.Exit(1)
+	}
 
 	database := openDBOrExit()
 	defer database.Close()
@@ -580,6 +596,15 @@ func runEdit(args []string) {
 			fmt.Fprintf(os.Stderr, "error: no entries for project %d with task %q\n", *fromProject, *fromTask)
 			os.Exit(1)
 		}
+		// Billing first, on the entries being edited only (not ones a
+		// rename merges into), and before anything a rejection would undo.
+		var n int64
+		if setInvoiced != nil || setPaid != nil {
+			var err error
+			if n, err = database.SetTaskBilling(*fromProject, *fromTask, setInvoiced, setPaid); err != nil {
+				billingErr(err)
+			}
+		}
 		toProject := *fromProject
 		if id := resolveProject(); id > 0 {
 			toProject = id
@@ -588,14 +613,41 @@ func runEdit(args []string) {
 		if *task != "" {
 			toTask = *task
 		}
-		n, err := database.UpdateTaskEntries(*fromProject, *fromTask, toProject, toTask)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error updating entries: %v\n", err)
-			os.Exit(1)
+		if toProject != *fromProject || toTask != *fromTask {
+			var err error
+			n, err = database.UpdateTaskEntries(*fromProject, *fromTask, toProject, toTask)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error updating entries: %v\n", err)
+				os.Exit(1)
+			}
+		} else if n == 0 {
+			// Nothing to rename and no billing given: still report the
+			// entries, as before.
+			c, err := countTaskEntries(database, *fromProject, *fromTask)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error listing entries: %v\n", err)
+				os.Exit(1)
+			}
+			n = int64(c)
 		}
 		if n == 0 { // deleted by another process since countTaskEntries
 			fmt.Fprintf(os.Stderr, "error: no entries for project %d with task %q\n", *fromProject, *fromTask)
 			os.Exit(1)
+		}
+		if *jsonOut {
+			all, err := database.ListEntries(toProject, "", "", true)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error listing entries: %v\n", err)
+				os.Exit(1)
+			}
+			out := []entryOutput{}
+			for _, e := range all {
+				if e.Task == toTask {
+					out = append(out, toEntryOutput(e))
+				}
+			}
+			printJSON(out)
+			return
 		}
 		fmt.Printf("updated %d entries\n", n)
 		return
@@ -666,6 +718,22 @@ func runEdit(args []string) {
 		fmt.Fprintln(os.Stderr, "error: end time must not be before the start time")
 		os.Exit(1)
 	}
+	// Billing next, so a rejected --paid changes nothing. UpdateEntry
+	// below writes invoiced and paid too, so mirror the result in target.
+	if setInvoiced != nil || setPaid != nil {
+		if _, err := database.SetEntryBilling(target.ID, setInvoiced, setPaid); err != nil {
+			billingErr(err)
+		}
+		if setInvoiced != nil {
+			target.Invoiced = *setInvoiced
+			if !*setInvoiced {
+				target.Paid = false
+			}
+		}
+		if setPaid != nil {
+			target.Paid = *setPaid
+		}
+	}
 	// Only now: resolveProject may create a client and project, which a
 	// rejected edit would otherwise leave behind.
 	if id := resolveProject(); id > 0 {
@@ -676,6 +744,31 @@ func runEdit(args []string) {
 		fmt.Fprintf(os.Stderr, "error updating entry: %v\n", err)
 		os.Exit(1)
 	}
+	if *jsonOut {
+		printJSON(toEntryOutput(target))
+	}
+}
+
+// toEntryOutput is one entry in the shape "entries -json" prints.
+func toEntryOutput(e *model.Entry) entryOutput {
+	o := entryOutput{
+		ID: e.ID, StartTime: e.StartTime.Format(time.RFC3339),
+		DurationSeconds: int64(e.Duration() / time.Second),
+		Invoiced:        e.Invoiced, Paid: e.Paid, Notes: e.Notes,
+	}
+	if e.EndTime != nil {
+		o.EndTime = e.EndTime.Format(time.RFC3339)
+	}
+	return o
+}
+
+// printJSON prints v, a flat output struct or a slice of them, as one line.
+func printJSON(v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // output structs are strings/ints/bools -- cannot fail
+	}
+	fmt.Println(string(b))
 }
 
 // runDelete permanently removes entries: by default the running one, for

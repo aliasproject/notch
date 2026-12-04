@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -404,6 +405,62 @@ func (d *DB) SetEntryInvoiced(id int64, invoiced bool) error {
 func (d *DB) SetEntryPaid(id int64, paid bool) error {
 	_, err := d.sql.Exec(`UPDATE entries SET paid=? WHERE id=? AND invoiced=1`, boolToInt(paid), id)
 	return err
+}
+
+// ErrPaidNotInvoiced is returned when an edit would mark an entry paid
+// that isn't invoiced: an entry is paid only after it's invoiced.
+var ErrPaidNotInvoiced = errors.New("an entry must be invoiced before it can be paid")
+
+// SetEntryBilling sets one entry's invoiced and/or paid state; a nil
+// pointer leaves that field as it is. It returns how many entries matched
+// (0 or 1). The rules match the TUI's toggles: un-invoicing also clears
+// paid, and paid needs invoiced -- already set, or set in the same call.
+func (d *DB) SetEntryBilling(id int64, invoiced, paid *bool) (int64, error) {
+	return d.setBilling(`id=?`, []any{id}, invoiced, paid)
+}
+
+// SetTaskBilling is SetEntryBilling for every entry of one (project, task)
+// pairing, all or nothing: if --paid would hit an uninvoiced entry, no
+// entry changes.
+func (d *DB) SetTaskBilling(projectID int64, task string, invoiced, paid *bool) (int64, error) {
+	return d.setBilling(`project_id=? AND task=?`, []any{projectID, task}, invoiced, paid)
+}
+
+func (d *DB) setBilling(where string, args []any, invoiced, paid *bool) (int64, error) {
+	if invoiced != nil && !*invoiced && paid != nil && *paid {
+		return 0, ErrPaidNotInvoiced
+	}
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var n, uninvoiced int64
+	if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(SUM(invoiced=0), 0) FROM entries WHERE `+where, args...).Scan(&n, &uninvoiced); err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	if paid != nil && *paid && invoiced == nil && uninvoiced > 0 {
+		return 0, ErrPaidNotInvoiced
+	}
+	if invoiced != nil {
+		q := `UPDATE entries SET invoiced=? WHERE `
+		if !*invoiced {
+			q = `UPDATE entries SET invoiced=?, paid=0 WHERE `
+		}
+		if _, err := tx.Exec(q+where, append([]any{boolToInt(*invoiced)}, args...)...); err != nil {
+			return 0, err
+		}
+	}
+	if paid != nil {
+		if _, err := tx.Exec(`UPDATE entries SET paid=? WHERE `+where, append([]any{boolToInt(*paid)}, args...)...); err != nil {
+			return 0, err
+		}
+	}
+	return n, tx.Commit()
 }
 
 // -- Reports ------------------------------------------------------------------
