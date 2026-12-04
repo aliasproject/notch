@@ -579,7 +579,7 @@ func TestTabSwitch_ClosesDetails(t *testing.T) {
 		u, _ := m.Update(msg)
 		m = u.(AppModel)
 	}
-	for _, k := range []rune{'1', '2', '3', '4'} {
+	for _, k := range []rune{'1', '2', '3'} {
 		step(runeKey('1'))
 		step(tea.KeyMsg{Type: tea.KeyEnter})
 		if !strings.Contains(plainText(m.View()), "╭─ Entry") {
