@@ -88,12 +88,13 @@ func Summarize(week, all []*model.Entry, now time.Time) Summary {
 }
 
 // HourlyRate is e's client's hourly rate, or 0 if the entry wasn't loaded
-// with its project and client.
+// with its project and client, or its stored rate is unusable (see
+// model.UsableRate).
 func HourlyRate(e *model.Entry) float64 {
 	if e.Project == nil || e.Project.Client == nil {
 		return 0
 	}
-	return e.Project.Client.HourlyRate
+	return model.UsableRate(e.Project.Client.HourlyRate)
 }
 
 // Cents rounds an amount of money to two decimal places.

@@ -68,6 +68,16 @@ func ParseRate(s string) (float64, error) {
 	return r + 0, nil // + 0 turns -0 into 0
 }
 
+// UsableRate is r, or 0 if r is a rate ParseRate would refuse. A rate
+// saved before ParseRate existed (the TUI once took NaN, infinity or 1e308)
+// would otherwise make earnings non-finite, which JSON can't encode.
+func UsableRate(r float64) float64 {
+	if math.IsNaN(r) || r < 0 || r > MaxRate {
+		return 0
+	}
+	return r
+}
+
 // Billing errors: the TUI's rules for invoiced and paid.
 var (
 	// ErrPaidNotInvoiced: an entry is paid only once it's invoiced.

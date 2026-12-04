@@ -220,7 +220,7 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 	}
 	rate, err := model.ParseRate(rateStr)
 	if err != nil {
-		m.formErr = "Hourly rate must be a valid non-negative number."
+		m.formErr = "Hourly rate must be a number from 0 to 1,000,000."
 		return m, nil
 	}
 

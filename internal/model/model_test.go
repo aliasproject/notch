@@ -132,6 +132,17 @@ func TestApplyBilling(t *testing.T) {
 	}
 }
 
+func TestUsableRate(t *testing.T) {
+	for _, tc := range []struct{ in, want float64 }{
+		{85, 85}, {0, 0}, {MaxRate, MaxRate},
+		{math.NaN(), 0}, {math.Inf(1), 0}, {math.Inf(-1), 0}, {1e308, 0}, {-5, 0},
+	} {
+		if got := UsableRate(tc.in); got != tc.want {
+			t.Errorf("UsableRate(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestParseRate(t *testing.T) {
 	for _, tc := range []struct {
 		in   string

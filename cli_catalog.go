@@ -75,12 +75,16 @@ func runClients(args []string) {
 
 	database := openDBOrExit()
 	defer database.Close()
-	out := clientOutputs(database)
 	if *jsonOut {
-		printJSON(out)
+		printJSON(clientOutputs(database))
 		return
 	}
-	for _, c := range out {
+	// The text listing has no totals, so skip loading every entry.
+	clients, err := database.ListClients()
+	if err != nil {
+		exitf("error listing clients: %v", err)
+	}
+	for _, c := range clients {
 		fmt.Printf("%d\t%s\n", c.ID, c.Name)
 	}
 }
@@ -106,7 +110,7 @@ func runProjects(args []string) {
 
 	database := openDBOrExit()
 	defer database.Close()
-	out := projectOutputs(database)
+	out := projectOutputs(database, *jsonOut)
 	if *jsonOut {
 		printJSON(out)
 		return
@@ -350,7 +354,7 @@ func clientOutputs(database *db.DB) []clientOutput {
 	}
 	out := make([]clientOutput, len(clients))
 	for i, c := range clients {
-		o := clientOutput{ID: c.ID, Name: c.Name, HourlyRate: c.HourlyRate}
+		o := clientOutput{ID: c.ID, Name: c.Name, HourlyRate: model.UsableRate(c.HourlyRate)}
 		if t := byClient[c.ID]; t != nil {
 			o.MonthSeconds, o.MonthEarned, o.Unbilled = t.MonthSeconds, status.Cents(t.MonthEarned), status.Cents(t.Unbilled)
 		}
@@ -359,8 +363,10 @@ func clientOutputs(database *db.DB) []clientOutput {
 	return out
 }
 
-// projectOutputs lists every project with its totals.
-func projectOutputs(database *db.DB) []projectOutput {
+// projectOutputs lists every project with its all-time total, and with
+// month and unbilled too if withMonth (the text listing doesn't show them,
+// so it skips loading every entry).
+func projectOutputs(database *db.DB, withMonth bool) []projectOutput {
 	projects, err := database.ListProjects(0)
 	if err != nil {
 		exitf("error listing projects: %v", err)
@@ -373,7 +379,10 @@ func projectOutputs(database *db.DB) []projectOutput {
 	for _, r := range report {
 		totalSeconds[r.ProjectID] = int64(r.TotalHours * 3600)
 	}
-	byProject := projectTotals(database)
+	byProject := map[int64]*status.Totals{}
+	if withMonth {
+		byProject = projectTotals(database)
+	}
 	out := make([]projectOutput, len(projects))
 	for i, p := range projects {
 		o := projectOutput{ID: p.ID, Name: p.Name, ClientID: p.ClientID, TotalSeconds: totalSeconds[p.ID]}
@@ -401,7 +410,7 @@ func findClient(database *db.DB, id int64) clientOutput {
 
 // findProject returns the listing's entry for one project, just saved.
 func findProject(database *db.DB, id int64) projectOutput {
-	for _, p := range projectOutputs(database) {
+	for _, p := range projectOutputs(database, true) {
 		if p.ID == id {
 			return p
 		}

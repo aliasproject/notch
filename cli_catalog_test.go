@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strconv"
@@ -190,13 +191,15 @@ func TestClientsProjects_JSONTotals(t *testing.T) {
 		}
 	}
 	// Ends a minute ago and lasts 30 minutes, clipped to this month if the
-	// test runs in the month's first half hour.
+	// test runs in the month's first half hour (none of it, in its first
+	// minute).
 	end := now.Add(-time.Minute).Truncate(time.Second)
 	start := end.Add(-30 * time.Minute)
-	recent := int64(end.Sub(start) / time.Second)
-	if start.Before(monthStart) {
-		recent = int64(end.Sub(monthStart) / time.Second)
+	clipped := start
+	if clipped.Before(monthStart) {
+		clipped = monthStart
 	}
+	recent := max(int64(end.Sub(clipped)/time.Second), 0)
 	add(web.ID, start, end, false)
 	add(api.ID, start, end, true) // invoiced: counts this month, not unbilled
 	lastYear := now.AddDate(-1, 0, 0).Truncate(time.Second)
@@ -239,3 +242,41 @@ func TestClientsProjects_JSONTotals(t *testing.T) {
 }
 
 func jsonID(id int64) string { return strconv.FormatInt(id, 10) }
+
+// A rate saved before rates were checked (the TUI once took NaN or 1e308)
+// must not break the listings the bar panel polls.
+func TestListings_SurviveUnusableStoredRate(t *testing.T) {
+	path, _ := seedTask(t, 1)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE clients SET hourly_rate = 1e308`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	// Make the entries long enough that 1e308 an hour overflows.
+	d, err := db.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, _ := d.ListEntries(0, "", "", false)
+	for _, e := range es {
+		end := e.StartTime.Add(2 * time.Hour)
+		e.EndTime = &end
+		if err := d.UpdateEntry(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Close()
+
+	for _, args := range [][]string{{"clients", "-json"}, {"projects", "-json"}, {"summary", "-json"}, {"entries", "-json"}} {
+		out := mustCLI(t, path, args...)
+		if strings.Contains(out, "Inf") || strings.Contains(out, "NaN") {
+			t.Errorf("notch %v = %s", args, out)
+		}
+	}
+	if c := decodeJSON[[]clientOutput](t, mustCLI(t, path, "clients", "-json")); c[0].HourlyRate != 0 {
+		t.Errorf("hourlyRate = %v, want an unusable stored rate shown as 0", c[0].HourlyRate)
+	}
+}
