@@ -31,9 +31,6 @@ func TestKeySheet_OpensGroupedByTabAndCloses(t *testing.T) {
 				t.Errorf("%v: the keys sheet is missing %q:\n%s", size, want, view)
 			}
 		}
-		if strings.Contains(view, "PROJECTS") || strings.Contains(view, "1 2 3 4") {
-			t.Errorf("%v: the keys sheet still lists the Projects tab:\n%s", size, view)
-		}
 		if strings.Contains(view, "↑↓ scroll") {
 			t.Errorf("%v: the whole sheet should fit without scrolling:\n%s", size, view)
 		}

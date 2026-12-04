@@ -5,12 +5,14 @@ package views
 // Projects tab's list tests; the form's own tests are in projects_test.go.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/theme"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -254,7 +256,7 @@ func TestClients_HelpByFocus(t *testing.T) {
 		t.Errorf("list keys = %q, want %q", got, want)
 	}
 	m, _ = press(m, keyRight)
-	if got, want := keys(m.Help()), "a add project, e edit, d delete, ← clients"; got != want {
+	if got, want := keys(m.Help()), "n new client, a add project, e edit, d delete, ← clients"; got != want {
 		t.Errorf("pane keys = %q, want %q", got, want)
 	}
 	m, _ = press(m, runeKey('a'))
@@ -379,5 +381,116 @@ func TestLoadClientsData_Error(t *testing.T) {
 	d.Close()
 	if _, ok := loadClientsData(d, time.Now()).(ErrMsg); !ok {
 		t.Error("want an ErrMsg from a closed database")
+	}
+}
+
+// A reload without the pane's client closes the pane and says so, rather
+// than show the next client's projects for e and d to act on.
+func TestClients_PaneClosesWhenItsClientGoes(t *testing.T) {
+	d, acme, _ := clientsDB(t)
+	m := loadedClients(t, d, 140, 40)
+	m, _ = press(m, keyRight)
+	if err := d.DeleteClient(acme.ID); err != nil {
+		t.Fatal(err)
+	}
+	m, cmd := m.Update(loadClientsData(d, time.Now()))
+	if m.inProjects || m.projCursor != 0 || m.projOffset != 0 {
+		t.Errorf("inProjects %v, cursor %d, offset %d; want the pane closed", m.inProjects, m.projCursor, m.projOffset)
+	}
+	if cmd == nil || cmd() != ErrMsg(errClientGone) {
+		t.Errorf("want %q", errClientGone)
+	}
+	if got, _ := press(m, runeKey('e')); got.proj.IsBusy() {
+		t.Error("e opened a project form for another client")
+	}
+}
+
+// The pane's fixed rows are counted from what it draws: an empty pane fits
+// the shortest terminal whole, and a full one fills the body exactly.
+func TestClients_PaneHeight(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 100)
+	m := loadedClients(t, d, 140, 22)
+	pane := m.renderPane(66, m.innerHeight())
+	text := ansi.Strip(strings.Join(pane, "\n"))
+	if len(pane) > m.innerHeight() {
+		t.Errorf("empty pane is %d rows, body %d", len(pane), m.innerHeight())
+	}
+	for _, want := range []string{"No projects yet.", "+ Add project", "Hourly rate", "Since", "All time", "Unbilled", "╰"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("empty pane at 22 rows is missing %q:\n%s", want, text)
+		}
+	}
+	if got := len(pane); got != m.paneFixedRows()+1 {
+		t.Errorf("empty pane is %d rows, want paneFixedRows()+1 = %d", got, m.paneFixedRows()+1)
+	}
+
+	for i := range 30 {
+		if _, err := d.CreateProject(c.ID, fmt.Sprintf("Project %02d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m = loadedClients(t, d, 140, 30)
+	pane = m.renderPane(66, m.innerHeight())
+	text = ansi.Strip(strings.Join(pane, "\n"))
+	if len(pane) != m.innerHeight() || !strings.Contains(text, "Unbilled") || !strings.Contains(text, "↓ ") {
+		t.Errorf("full pane is %d rows, want %d with its facts and a count below:\n%s", len(pane), m.innerHeight(), text)
+	}
+	// Nothing was dropped to fit: the window was sized from the rows the
+	// pane really draws.
+	end := min(30, m.projOffset+m.paneRows())
+	if box, _ := m.paneBox(c, 64, m.projOffset, end); len(box)+2 != len(pane) {
+		t.Errorf("the pane drew %d of its %d rows: its fixed rows are miscounted", len(pane), len(box)+2)
+	}
+}
+
+func TestFitMoney_NeverCutsANumber(t *testing.T) {
+	for _, c := range []struct {
+		x    float64
+		w    int
+		want string
+	}{
+		{123456.78, 11, "$123,456.78"},
+		{123456.78, 10, "$123,457"},
+		{123456.78, 7, "$123k"},
+		{999.5, 4, "$1k"},
+		{1_260_000, 9, "$1.3M"},
+		{1_000_000, 9, "$1M"},
+		{42_000_000, 9, "$42M"},
+	} {
+		if got := fitMoney(c.x, c.w); got != c.want {
+			t.Errorf("fitMoney(%v, %d) = %q, want %q", c.x, c.w, got, c.want)
+		}
+	}
+	if got := fitRate(1_000_000, theme.ClientColRate-1); got != "$1M/h" {
+		t.Errorf("fitRate(1,000,000) = %q, want $1M/h", got)
+	}
+}
+
+// Large amounts in the list and the pane are shortened, never cut with "…".
+func TestClients_LargeAmountsAreNotCut(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Big", 1_000_000)
+	p, _ := d.CreateProject(c.ID, "Retainer")
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.Local)
+	start := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	end := start.Add(123*time.Hour + 27*time.Minute)
+	if _, err := d.AddEntry(p.ID, "work", "", start, &end); err != nil {
+		t.Fatal(err)
+	}
+	m := ClientsModel{width: 140, height: 40}
+	m, _ = m.Update(loadClientsData(d, now))
+	list := ansi.Strip(strings.Join(m.renderList(66), "\n"))
+	pane := ansi.Strip(strings.Join(m.renderPane(66, 34), "\n"))
+	if strings.Contains(list, "…") || strings.Contains(pane, "Retainer") && strings.Contains(strings.Split(pane, "Retainer")[1], "…") {
+		t.Errorf("an amount was cut:\n%s\n%s", list, pane)
+	}
+	for _, want := range []string{"$1M/h", "$123M"} {
+		if !strings.Contains(list, want) {
+			t.Errorf("list is missing %q:\n%s", want, list)
+		}
+	}
+	if !strings.Contains(pane, "$123,450,000  │") {
+		t.Errorf("pane earned should drop its cents to fit:\n%s", pane)
 	}
 }

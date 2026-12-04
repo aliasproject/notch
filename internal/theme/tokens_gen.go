@@ -141,9 +141,9 @@ const HeroRows = 6
 // today's total.
 const HeroRowsCompact = 4
 
-// ModalWidth (tui-modal-width). TUI: a form modal's width, borders included
-// (New timer, Edit entry, the client and project forms). A narrower body gets
-// a modal as wide as the body.
+// ModalWidth (tui-modal-width). TUI: a form modal's width, borders included:
+// New timer, Edit entry, New project and Edit project. The client forms use
+// tui-modal-width-narrow. A narrower body gets a modal as wide as the body.
 const ModalWidth = 70
 
 // ModalWidthNarrow (tui-modal-width-narrow). TUI: the New client and Edit

@@ -130,8 +130,10 @@ func TestClientsLayout_90(t *testing.T) {
 	if l := lineWith(t, lines, "▌ Brand refresh"); col(l, "▌") != 3 {
 		t.Errorf("the pane's cursor sits in its gutter:\n%q", l)
 	}
-	if !strings.Contains(lines[len(lines)-1], "←  clients") {
-		t.Errorf("the pane's keys should offer ←: %q", lines[len(lines)-1])
+	for _, k := range []string{"n  new client", "a  add project", "e  edit", "d  delete", "←  clients"} {
+		if !strings.Contains(lines[len(lines)-1], k) {
+			t.Errorf("the pane's keys at 90 columns should offer %q: %q", k, lines[len(lines)-1])
+		}
 	}
 	for i, l := range strings.Split(m.View(), "\n") {
 		if w := len([]rune(plainText(l))); w != 90 {
@@ -192,5 +194,14 @@ func TestClients_ReloadsOnDatabaseChange(t *testing.T) {
 	walk(tea.BatchMsg{cmd})
 	if !found {
 		t.Error("a database change on the Clients tab should reload it")
+	}
+}
+
+// The project form's field errors are counted in the status line, as the
+// client form's are.
+func TestClients_ProjectFormErrorsCountInTheBottomBar(t *testing.T) {
+	m := sampleClients(t, 140, 40).press(runeKey('a'), tea.KeyMsg{Type: tea.KeyEnter})
+	if bar := plainText(m.renderBottomBar()); !strings.Contains(bar, "✕ 1 field needs fixing") {
+		t.Errorf("want the Name error counted: %q", bar)
 	}
 }

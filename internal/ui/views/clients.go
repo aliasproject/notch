@@ -3,6 +3,7 @@ package views
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -126,7 +127,7 @@ func (m ClientsModel) Help() []Hotkey {
 	case len(m.clients) == 0:
 		return []Hotkey{{"n", "new client"}}
 	case m.inProjects:
-		return []Hotkey{{"a", "add project"}, {"e", "edit"}, {"d", "delete"}, {"←", "clients"}}
+		return []Hotkey{{"n", "new client"}, {"a", "add project"}, {"e", "edit"}, {"d", "delete"}, {"←", "clients"}}
 	}
 	return []Hotkey{{"n", "new client"}, {"a", "add project"}, {"e", "edit"}, {"→", "projects"}, {"d", "delete"}}
 }
@@ -272,21 +273,29 @@ func (m ClientsModel) Update(msg tea.Msg) (ClientsModel, tea.Cmd) {
 	case clientsDataMsg:
 		m.clients, m.projects, m.stats = msg.clients, msg.projects, msg.stats
 		m.cursor = max(0, min(m.cursor, len(m.clients)-1))
+		found := false
 		for i, c := range m.clients {
 			if c.ID == m.selID {
-				m.cursor = i
+				m.cursor, found = i, true
 			}
 		}
-		m.selectCursor()
-		if len(m.clients) == 0 {
+		var cmds []tea.Cmd
+		// The pane's client is gone: the cursor's neighbour isn't the one
+		// it showed, so it closes rather than let e or d act on another
+		// client's projects.
+		if m.inProjects && !found {
 			m.inProjects = false
+			m.projCursor, m.projOffset = 0, 0
+			cmds = append(cmds, ErrCmd(errClientGone))
 		}
+		m.selectCursor()
 		m.projCursor = max(0, min(m.projCursor, len(m.clientProjects())))
 		m.clampOffsets()
-		var cmds []tea.Cmd
 		if m.mode == clientModeConfirmDelete && m.clientByID(m.deleteID) == nil {
 			m.mode = clientModeList
-			cmds = append(cmds, ErrCmd(errClientGone))
+			if len(cmds) == 0 {
+				cmds = append(cmds, ErrCmd(errClientGone))
+			}
 		}
 		var cmd tea.Cmd
 		m.proj, cmd = m.pane().setData(m.clients, m.projects)
@@ -593,6 +602,9 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 // FieldErrors is how many fields of the open form need fixing, for the
 // app's status line.
 func (m ClientsModel) FieldErrors() int {
+	if m.proj.IsBusy() {
+		return m.proj.FieldErrors()
+	}
 	if m.mode == clientModeForm {
 		return len(m.errs)
 	}
@@ -652,13 +664,20 @@ func (m ClientsModel) split() (list, pane int) {
 // column titles and a rule.
 func (m ClientsModel) listRows() int { return max(1, (m.innerHeight()-4)/2) }
 
-// paneFixedRows is the projects pane's rows besides its projects: the
-// borders, a blank, the column titles and a blank above them; a blank,
-// "+ Add project", a blank, a rule, four facts and a blank below.
-const paneFixedRows = 14
+// paneFixedRows is the projects pane's rows besides its project rows (or
+// the "No projects yet." row in their place), counted from the box it
+// draws, borders included.
+func (m ClientsModel) paneFixedRows() int {
+	c := m.selected()
+	if c == nil {
+		return 0
+	}
+	box, slots := m.paneBox(c, 10, 0, 0)
+	return len(box) + 2 - slots
+}
 
 // paneRows is how many projects the pane shows at once.
-func (m ClientsModel) paneRows() int { return max(1, m.innerHeight()-paneFixedRows) }
+func (m ClientsModel) paneRows() int { return max(1, m.innerHeight()-m.paneFixedRows()) }
 
 // clampOffsets scrolls the list and the pane just enough to show their
 // cursors.
@@ -707,12 +726,60 @@ func (m ClientsModel) viewList() string {
 	return strings.Join(out, "\n")
 }
 
-// moneyOrDash is x as money, or "—" for a client with no rate.
-func moneyOrDash(x, rate float64) string {
+// moneyOrDash is x as money in at most w cells (0: any width; see
+// fitMoney), or "—" for a client with no rate.
+func moneyOrDash(x, rate float64, w int) string {
 	if rate == 0 {
 		return "—"
 	}
-	return formatMoney(x)
+	if w <= 0 {
+		return formatMoney(x)
+	}
+	return fitMoney(x, w)
+}
+
+// fitMoney is x as money in at most w cells, never cut: "$123,456.78",
+// then without the cents, "$123,457", then compact, "$123k" or "$1.2M".
+func fitMoney(x float64, w int) string {
+	for _, s := range []string{formatMoney(x), wholeMoney(x)} {
+		if lipgloss.Width(s) <= w {
+			return s
+		}
+	}
+	return compactMoney(x)
+}
+
+// fitRate is an hourly rate in at most w cells, shortened like fitMoney.
+func fitRate(r float64, w int) string {
+	for _, s := range []string{formatRate(r), wholeMoney(r) + "/h"} {
+		if lipgloss.Width(s) <= w {
+			return s
+		}
+	}
+	return compactMoney(r) + "/h"
+}
+
+// wholeMoney is x rounded to whole dollars: "$123,457".
+func wholeMoney(x float64) string {
+	return strings.TrimSuffix(formatMoney(math.Round(x)), ".00")
+}
+
+// compactMoney is x in thousands or millions: "$950", "$124k", "$1.2M".
+func compactMoney(x float64) string {
+	sign := ""
+	if x < 0 {
+		sign, x = "-", -x
+	}
+	switch {
+	case math.Round(x) < 1000:
+		return sign + fmt.Sprintf("$%.0f", x)
+	case math.Round(x/1000) < 1000:
+		return sign + fmt.Sprintf("$%.0fk", x/1000)
+	case x < 9.95e6:
+		return sign + strings.Replace(fmt.Sprintf("$%.1fM", x/1e6), ".0M", "M", 1)
+	default:
+		return sign + fmt.Sprintf("$%.0fM", x/1e6)
+	}
 }
 
 func hoursText(seconds int64) string {
@@ -755,11 +822,11 @@ func (m ClientsModel) renderList(lw int) []string {
 		}
 		rateText := "—"
 		if rate != 0 {
-			rateText = formatRate(rate)
+			rateText = fitRate(rate, theme.ClientColRate-1)
 		}
 		unbilled := seg{s: fitRight("—", theme.ClientColUnbilled), fg: cSubtle}
 		if status.Cents(t.Unbilled) > 0 {
-			unbilled = seg{s: fitRight(formatMoney(t.Unbilled), theme.ClientColUnbilled), fg: cAmber}
+			unbilled = seg{s: fitRight(fitMoney(t.Unbilled, theme.ClientColUnbilled-1), theme.ClientColUnbilled), fg: cAmber}
 		}
 		out = append(out,
 			spread(lw, bg, []seg{
@@ -767,7 +834,7 @@ func (m ClientsModel) renderList(lw int) []string {
 				{s: fit(c.Name, nameW), bold: sel},
 				{s: fitRight(rateText, theme.ClientColRate), fg: cDim},
 				{s: fitRight(hoursText(t.MonthSeconds), theme.ClientColHours)},
-				{s: fitRight(moneyOrDash(t.MonthEarned, rate), theme.ClientColEarned), fg: cDim},
+				{s: fitRight(moneyOrDash(t.MonthEarned, rate, theme.ClientColEarned-1), theme.ClientColEarned), fg: cDim},
 				unbilled,
 			}, nil),
 			spread(lw, cBg, []seg{{s: strings.Repeat(" ", cLead)}, {s: projectCount(t.projects), fg: cSubtle}}, nil),
@@ -792,7 +859,20 @@ func (m ClientsModel) renderPane(pw, rows int) []string {
 	if c == nil || pw < 4 {
 		return nil
 	}
-	inner := pw - 2
+	start := m.projOffset
+	end := min(len(m.clientProjects()), start+m.paneRows())
+	box, _ := m.paneBox(c, pw-2, start, end)
+	edge := cBorder
+	if m.inProjects {
+		edge = cPrimary
+	}
+	return modalFrame(c.Name+" · projects", cText, edge, pw-2, fitRows(box, max(0, rows-2)))
+}
+
+// paneBox is the pane's rows inside its border, inner wide, with projects
+// start to end, and how many of them are project rows (or the empty
+// pane's "No projects yet.").
+func (m ClientsModel) paneBox(c *model.Client, inner, start, end int) ([]boxRow, int) {
 	pad := strings.Repeat(" ", theme.Gutter)
 	nameW := max(1, inner-2*theme.Gutter-theme.ClientColHours-theme.ClientPaneEarned)
 	line := func(bg lipgloss.Color, lead seg, segs ...seg) string {
@@ -816,8 +896,6 @@ func (m ClientsModel) renderPane(pw, rows int) []string {
 			seg{s: fitRight("EARNED", theme.ClientPaneEarned), fg: cSubtle, bold: true},
 		), dropCore},
 	}
-	start := m.projOffset
-	end := min(len(ps), start+m.paneRows())
 	more := func(n int, arrow string) boxRow {
 		if n == 0 {
 			return boxRow{blankLine(inner), dropSpacing}
@@ -825,8 +903,10 @@ func (m ClientsModel) renderPane(pw, rows int) []string {
 		return boxRow{plain(seg{s: fmt.Sprintf("%s %d more", arrow, n), fg: cSubtle}), dropCore}
 	}
 	box = append(box, more(start, "↑"))
+	slots := end - start
 	if len(ps) == 0 {
 		box = append(box, boxRow{plain(seg{s: "No projects yet.", fg: cSubtle}), dropCore})
+		slots = 1
 	}
 	for i := start; i < end; i++ {
 		p := ps[i]
@@ -839,7 +919,7 @@ func (m ClientsModel) renderPane(pw, rows int) []string {
 		box = append(box, boxRow{line(bg, lead,
 			seg{s: fit(p.Name, nameW), bold: sel},
 			seg{s: fitRight(hoursText(st.MonthSeconds), theme.ClientColHours)},
-			seg{s: fitRight(moneyOrDash(st.MonthEarned, rate), theme.ClientPaneEarned), fg: cDim},
+			seg{s: fitRight(moneyOrDash(st.MonthEarned, rate, theme.ClientPaneEarned-1), theme.ClientPaneEarned), fg: cDim},
 		), 0})
 	}
 	box = append(box, more(len(ps)-end, "↓"))
@@ -874,17 +954,11 @@ func (m ClientsModel) renderPane(pw, rows int) []string {
 	box = append(box,
 		fact("Hourly rate", seg{s: rateText, bold: true}, dropRate),
 		fact("Since", seg{s: since, fg: cDim}, dropDate),
-		fact("All time", seg{s: hoursText(t.allSeconds) + " · " + moneyOrDash(float64(t.allSeconds)/3600*rate, rate), fg: cDim}, dropMoney),
+		fact("All time", seg{s: hoursText(t.allSeconds) + " · " + moneyOrDash(float64(t.allSeconds)/3600*rate, rate, 0), fg: cDim}, dropMoney),
 		fact("Unbilled", unbilled, dropMoney),
 		boxRow{blankLine(inner), dropSpacing},
 	)
-
-	edge := cBorder
-	if m.inProjects {
-		edge = cPrimary
-	}
-	framed := modalFrame(c.Name+" · projects", cText, edge, inner, fitRows(box, max(0, rows-2)))
-	return framed
+	return box, slots
 }
 
 // viewForm is the New client or Edit client modal.
