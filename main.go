@@ -18,6 +18,7 @@ import (
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
 	"github.com/aliasproject/notch/internal/quickadd"
+	"github.com/aliasproject/notch/internal/report"
 	"github.com/aliasproject/notch/internal/status"
 	"github.com/aliasproject/notch/internal/ui"
 	"github.com/aliasproject/notch/internal/update"
@@ -70,6 +71,9 @@ func main() {
 			return
 		case "edit":
 			runEdit(os.Args[2:])
+			return
+		case "report":
+			runReport(os.Args[2:])
 			return
 		case "entries":
 			runEntries(os.Args[2:])
@@ -307,18 +311,10 @@ func runEntries(args []string) {
 			*limit = 20
 		}
 	}
-	for _, d := range []struct{ flag, val string }{{"from", *from}, {"to", *to}} {
-		if d.val == "" {
-			continue
-		}
-		if _, err := time.ParseInLocation("2006-01-02", d.val, time.Local); err != nil {
-			fmt.Fprintf(os.Stderr, "error: --%s %q: want a date like 2026-12-03\n", d.flag, d.val)
-			os.Exit(1)
-		}
-	}
-	if *from != "" && *to != "" && *from > *to {
-		fmt.Fprintln(os.Stderr, "error: --from is after --to")
-		os.Exit(1)
+	// The same range checks and day rule as "report".
+	rng, err := report.ParseRange(*from, *to)
+	if err != nil {
+		exitf("error: %v", err)
 	}
 
 	database := openDBOrExit()
@@ -337,8 +333,7 @@ func runEntries(args []string) {
 				continue
 			}
 		} else {
-			day := e.StartTime.Local().Format("2006-01-02")
-			if (*from != "" && day < *from) || (*to != "" && day > *to) {
+			if !rng.Contains(e.StartTime.Local().Format("2006-01-02")) {
 				continue
 			}
 			if q != "" && !strings.Contains(strings.ToLower(e.Task), q) {
