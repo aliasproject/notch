@@ -43,7 +43,7 @@ type Palette struct {
 }
 
 // Default, the built-in palette, is generated from design/tokens.json into
-// palette_gen.go.
+// tokens_gen.go.
 
 // Colors is the active palette. It's resolved once here, at package-init
 // time — before any importing package's own package-level vars (which copy

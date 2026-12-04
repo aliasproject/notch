@@ -42,12 +42,20 @@ var Default = Palette{
 const (
 	// The mark before the notch wordmark.
 	GlyphWordmark = "◷"
-	// Status: not invoiced yet.
+	// The selected row's cursor in the TUI gutter, in primary.
+	GlyphCursor = "▌"
+	// The dot in the footer: in the running pill, and in subtle when idle.
+	GlyphLive = "●"
+	// Status: not invoiced yet. Redesign (ALI-2615): not drawn yet.
 	GlyphUnbilled = "○"
-	// Status: invoiced, not paid.
+	// Status: invoiced, not paid. Redesign (ALI-2615): not drawn yet.
 	GlyphInvoiced = "◐"
-	// Status: paid.
+	// Status: paid. Redesign (ALI-2615): not drawn yet.
 	GlyphPaid = "●"
-	// Status: the timer is running.
+	// Status: the timer is running. Redesign (ALI-2615): not drawn yet.
 	GlyphRunning = "▶"
 )
+
+// Gutter (tui-gutter). TUI: columns before every list row for the row cursor
+// (glyph-cursor and a space). Report columns leave the same room.
+const Gutter = 2

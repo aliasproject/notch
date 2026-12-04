@@ -7,6 +7,7 @@ import (
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/theme"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,7 +17,7 @@ import (
 // ── Column widths ─────────────────────────────────────────────────────────────
 
 const (
-	rColGutter  = 2
+	rColGutter  = theme.Gutter
 	rColHours   = 12
 	rColEntries = 12
 	rColInv     = 12

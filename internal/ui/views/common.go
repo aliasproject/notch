@@ -301,7 +301,7 @@ func RefreshTheme() {
 
 // ── Gutter cursor ─────────────────────────────────────────────────────────────
 
-const cursorOn = "▌ "
+const cursorOn = theme.GlyphCursor + " "
 const cursorOff = "  "
 
 // RowPrefix returns the gutter cursor for a list row. Both variants are

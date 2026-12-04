@@ -149,15 +149,15 @@ highlight = #AFCFFF
 
 ### Design tokens
 
-Notch's built-in colours, layout sizes and status glyphs live in one file, `design/tokens.json`, in the [Design System](https://claude.ai/artifact/5M7UeXXcx16TP3vzVFNDzd) `tokens.json` format: each token has a name, a value and a usage note. Nothing else hard-codes them. To change one, edit the token file and regenerate:
+Notch's built-in colours, layout sizes and glyphs live in one file, `design/tokens.json`. Each token has a name, a value and a usage note, in lists by family (`color`, `spacing`, `glyph` and so on). No colour is hard-coded anywhere else, and CI checks that. The status glyphs (○ ◐ ● ▶) are set for the TUI redesign and aren't drawn yet. To change a token, edit the file and regenerate:
 
 ```
 go run ./design/build
 ```
 
-That rewrites the generated files (marked as generated; never edit them by hand): `internal/theme/palette_gen.go`, `internal/ui/layout_gen.go`, `landing/tokens.js`, `landing/tokens.css`, and the `theme.conf` samples in this README and on the landing page.
+That rewrites the generated files (marked as generated; never edit them by hand): `internal/theme/tokens_gen.go`, `internal/ui/layout_gen.go`, `landing/tokens.js`, `landing/tokens.css`, and the `theme.conf` samples in this README and on the landing page.
 
-`go run ./design/build -check`, which CI runs, fails if a generated file is out of date, if a text and background pair listed under `contrast` in the token file misses WCAG 2.2 AA (4.5:1 for text, 3:1 for borders), or if a colour is hard-coded in the Go code or the landing page outside the generated files.
+`go run ./design/build -check`, which CI runs, fails if a generated file is out of date, if a text and background pair listed under `contrast` in the token file misses WCAG 2.2 AA (4.5:1 for text, 3:1 for borders), or if a colour is hard-coded in the Go code or the landing page's own files.
 
 ---
 
@@ -305,7 +305,7 @@ notch/
     │   └── db.go              # SQLite persistence (modernc.org/sqlite, pure Go)
     ├── theme/
     │   ├── theme.go           # Palette type, desktop theme and theme.conf loading, live reload
-    │   └── palette_gen.go     # Generated: the built-in palette and status glyphs
+    │   └── tokens_gen.go      # Generated: the built-in palette, glyphs and gutter
     ├── status/
     │   └── status.go          # `notch status` output formatting (text/JSON)
     └── ui/

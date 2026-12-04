@@ -7,7 +7,7 @@
 //
 // Run it from the repository root. It writes:
 //
-//   - internal/theme/palette_gen.go: the TUI's Default palette and status glyphs
+//   - internal/theme/tokens_gen.go: the TUI's Default palette, glyphs and gutter
 //   - internal/ui/layout_gen.go: the TUI's layout constants
 //   - landing/tokens.js and landing/tokens.css: the landing page's colours
 //   - the theme.conf samples between design/build markers in README.md and
@@ -231,7 +231,7 @@ func render(t *Tokens) (map[string][]byte, error) {
 		path string
 		fn   func(*Tokens) ([]byte, error)
 	}{
-		{"internal/theme/palette_gen.go", renderPalette},
+		{"internal/theme/tokens_gen.go", renderPalette},
 		{"internal/ui/layout_gen.go", renderLayout},
 		{"landing/tokens.js", renderJS},
 		{"landing/tokens.css", renderCSS},
@@ -308,7 +308,13 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		b.WriteString(comment("\t", tok.Usage))
 		fmt.Fprintf(&b, "\t%s = %q\n", goName(tok.Name), v)
 	}
-	b.WriteString(")\n")
+	b.WriteString(")\n\n")
+	gutter, err := integer(t.Spacing, "tui-gutter")
+	if err != nil {
+		return nil, err
+	}
+	b.WriteString(comment("", "Gutter (tui-gutter). "+usage(t.Spacing, "tui-gutter")))
+	fmt.Fprintf(&b, "const Gutter = %d\n", gutter)
 	return format.Source([]byte(b.String()))
 }
 
@@ -493,7 +499,7 @@ func luminance(hex string) (float64, error) {
 	}
 	lin := func(v float64) float64 {
 		c := v / 255
-		if c <= 0.03928 {
+		if c <= 0.04045 { // WCAG 2.2's threshold
 			return c / 12.92
 		}
 		return math.Pow((c+0.055)/1.055, 2.4)
@@ -539,8 +545,11 @@ func contrastProblems(t *Tokens) []string {
 	return out
 }
 
-// literalColour matches a hex colour or an rgb()/rgba() call in code.
+// literalColour matches a hex colour or an rgb()/rgba() call in code. A
+// match right after href=" or id=" is a page anchor (#fee), not a colour.
 var literalColour = regexp.MustCompile(`#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b|\brgba?\(`)
+
+var anchorBefore = regexp.MustCompile(`(href|id)="$`)
 
 // hardCoded reports colour literals outside the generated code: in the Go
 // sources (tests aside) and in the landing page outside its generated region.
@@ -548,8 +557,12 @@ func hardCoded(outputs map[string][]byte) []string {
 	var out []string
 	report := func(path string, src []byte) {
 		for i, line := range strings.Split(string(src), "\n") {
-			if m := literalColour.FindString(line); m != "" {
-				out = append(out, fmt.Sprintf("%s:%d: hard-coded colour %q; add a token to design/tokens.json instead", path, i+1, m))
+			for _, loc := range literalColour.FindAllStringIndex(line, -1) {
+				if anchorBefore.MatchString(line[:loc[0]]) {
+					continue
+				}
+				out = append(out, fmt.Sprintf("%s:%d: hard-coded colour %q; add a token to design/tokens.json instead", path, i+1, line[loc[0]:loc[1]]))
+				break
 			}
 		}
 	}
@@ -573,6 +586,20 @@ func hardCoded(outputs map[string][]byte) []string {
 		report(path, src)
 		return nil
 	})
+	// Every hand-written landing file; tokens.js and tokens.css are generated.
+	entries, _ := os.ReadDir("landing")
+	for _, e := range entries {
+		name := e.Name()
+		path := "landing/" + name
+		ext := filepath.Ext(name)
+		if e.IsDir() || path == "landing/index.html" || path == "landing/tokens.js" || path == "landing/tokens.css" ||
+			(ext != ".html" && ext != ".css" && ext != ".js") {
+			continue
+		}
+		if src, err := os.ReadFile(path); err == nil {
+			report(path, src)
+		}
+	}
 	page := outputs["landing/index.html"]
 	s := bytes.Index(page, []byte("<!-- design/build:theme-sample -->"))
 	e := bytes.Index(page, []byte("<!-- /design/build:theme-sample -->"))
