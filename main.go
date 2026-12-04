@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -540,8 +541,8 @@ func runEdit(args []string) {
 	// Go's flag package stops at the first non-flag, so "--invoiced false"
 	// would set invoiced and silently drop every flag after "false".
 	if fs.NArg() > 0 {
-		if a := fs.Arg(0); a == "true" || a == "false" {
-			fmt.Fprintf(os.Stderr, "error: unexpected argument %q -- write true/false flags as --invoiced=%s\n", a, a)
+		if a := fs.Arg(0); isBool(a) {
+			fmt.Fprintf(os.Stderr, "error: unexpected argument %q -- write true/false flags with an =, like --invoiced=%s\n", a, a)
 		} else {
 			fmt.Fprintf(os.Stderr, "error: unexpected argument %q -- quote values with spaces\n", a)
 		}
@@ -750,6 +751,13 @@ func runEdit(args []string) {
 	if *jsonOut {
 		printJSON(toEntryOutput(target))
 	}
+}
+
+// isBool reports whether s is a value Go's flag package reads as a bool
+// (true, false, 1, 0, t, f, TRUE and so on).
+func isBool(s string) bool {
+	_, err := strconv.ParseBool(s)
+	return err == nil
 }
 
 // toEntryOutput is one entry in the shape "entries -json" prints.

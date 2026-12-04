@@ -260,4 +260,8 @@ func TestEdit_UnexpectedArgumentHint(t *testing.T) {
 	if !strings.Contains(stderr, `unexpected argument "login" -- quote values with spaces`) {
 		t.Errorf("stderr = %q, want the quoting hint", stderr)
 	}
+	_, stderr, _ = notchCLI(t, path, "edit", "--id", "1", "--invoiced", "1", "--paid")
+	if !strings.Contains(stderr, `like --invoiced=1`) {
+		t.Errorf("stderr = %q, want the = hint for a bool value", stderr)
+	}
 }
