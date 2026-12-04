@@ -78,7 +78,7 @@ func Summarize(week, all []*model.Entry, now time.Time) Summary {
 			// but not invoiced: neither unbilled nor outstanding.
 		case !e.Invoiced:
 			unbilled += e.Earnings(HourlyRate(e))
-		case !e.Paid:
+		default: // invoiced, not paid
 			outstanding += e.Earnings(HourlyRate(e))
 		}
 	}

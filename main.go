@@ -832,13 +832,18 @@ func runEdit(args []string) {
 			fmt.Fprintf(os.Stderr, "error reading the entry back: %v\n", err)
 			os.Exit(1)
 		}
+		var saved *model.Entry
 		for _, e := range all {
 			if e.ID == target.ID {
-				target = e
+				saved = e
 				break
 			}
 		}
-		printJSON(toEntryOutput(target))
+		if saved == nil { // deleted by another process just now
+			fmt.Fprintf(os.Stderr, "error: entry %d was saved, then deleted before it could be printed\n", target.ID)
+			os.Exit(1)
+		}
+		printJSON(toEntryOutput(saved))
 	}
 }
 
