@@ -402,7 +402,9 @@ func (m TimersModel) Update(msg tea.Msg) (TimersModel, tea.Cmd) {
 		m = m.setEntries(msg, keepID)
 		// The entry a confirm or Edit entry is about may be gone (another
 		// process deleted it): close them rather than show nothing.
-		if m.mode == timersModeConfirmDelete && m.entryByID(m.deleteID) == nil {
+		gone := (m.mode == timersModeConfirmDelete && m.entryByID(m.deleteID) == nil) ||
+			(m.mode == timersModeEdit && m.entryByID(m.form.entryID) == nil)
+		if gone {
 			m.mode = timersModeList
 			return m, ErrCmd(errEntryGone)
 		}
@@ -776,13 +778,16 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 	m.form.errs = nil
 
 	if m.form.entryID != 0 {
-		m.mode = timersModeList
-		m.err = ""
-		return m, submitEditEntryCmd(m.db, m.form.entryID, v,
+		closeForm, cmd := m.form.submitEdit(m.db, v,
 			func() tea.Msg { return timerEntriesMsg(mustLoadEntries(m.db)) },
 			loadProjectsData(m.db),
 			loadClientsCmd(m.db),
 		)
+		if closeForm {
+			m.mode = timersModeList
+			m.err = ""
+		}
+		return m, cmd
 	}
 
 	// Checked before the client or project is created, as the CLI does;
@@ -829,8 +834,12 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 }
 
 // errEntryGone is the status when an entry is deleted (by another process)
-// before its Edit entry or delete confirm opens.
+// before or while its Edit entry or delete confirm is open.
 const errEntryGone = "That entry no longer exists"
+
+// errEntryChanged is Edit entry's form error when the entry's times or
+// running state changed elsewhere after the form opened.
+const errEntryChanged = "This entry changed elsewhere — reopen it to edit"
 
 // entryByID is the loaded entry id, or nil.
 func (m TimersModel) entryByID(id int64) *model.Entry {

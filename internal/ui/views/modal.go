@@ -205,6 +205,7 @@ type formModal struct {
 	left   []modalButton
 	right  []modalButton
 	hint   string // subtle, at the right end of the button row
+	err    string // a problem with the whole form, above the buttons
 }
 
 // modalInner is a modal's width inside its border, for a body w wide.
@@ -283,6 +284,15 @@ func (fm formModal) render(w, h int) []string {
 		}
 	}
 	rows = append(rows, boxRow{blankLine(inner), dropGap})
+	if fm.err != "" {
+		for i, l := range wrapWords(fm.err, inner-2*theme.ModalIndent-2) {
+			mark := "✕ "
+			if i > 0 {
+				mark = "  "
+			}
+			rows = append(rows, boxRow{padTo(indent+renderSegs(cBg, seg{s: mark + l, fg: cRed}), inner), dropKeep})
+		}
+	}
 	buttonsAt = len(rows)
 	rows = append(rows,
 		boxRow{buttonRow(inner, fm.left, fm.right, fm.hint), dropKeep},

@@ -339,7 +339,7 @@ func (m ReportsModel) updateEditEntry(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 // submitEditEntry validates the edit form and, if valid, writes the change
 // and reloads this report's rows so the table/entries list reflects it —
 // the Reports-side counterpart to TimersModel.submitForm's edit branch,
-// sharing the same validateTimerForm/submitEditEntryCmd.
+// sharing the same validateTimerForm and submitEdit.
 func (m ReportsModel) submitEditEntry(now time.Time) (ReportsModel, tea.Cmd) {
 	v, errs := validateTimerForm(m.editForm, now)
 	if len(errs) > 0 {
@@ -347,8 +347,11 @@ func (m ReportsModel) submitEditEntry(now time.Time) (ReportsModel, tea.Cmd) {
 		return m, nil
 	}
 	m.editForm.errs = nil
-	m.mode = reportsModeEntries
-	return m, submitEditEntryCmd(m.db, m.editForm.entryID, v, m.loadCmd())
+	closeForm, cmd := m.editForm.submitEdit(m.db, v, m.loadCmd())
+	if closeForm {
+		m.mode = reportsModeEntries
+	}
+	return m, cmd
 }
 
 // reportsOpenEditMsg carries the data needed to populate the edit-entry

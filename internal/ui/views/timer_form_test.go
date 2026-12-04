@@ -1,6 +1,7 @@
 package views
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -249,7 +250,7 @@ func TestValidateTimerForm_Messages(t *testing.T) {
 		{"start in the future", func() timerForm {
 			f := newTimerForm(nil, nil)
 			f.inputs[fieldTask].SetValue("x")
-			f.inputs[fieldStart].SetValue("1:00 PM")
+			f.inputs[fieldStart].SetValue("2026-12-03 1:00 PM")
 			return f
 		}, fieldStart, errStartFuture},
 		{"end in the future", func() timerForm {
@@ -269,7 +270,7 @@ func TestValidateTimerForm_Messages(t *testing.T) {
 			f := newTimerForm(nil, nil)
 			f.inputs[fieldTask].SetValue("x")
 			f.inputs[fieldStart].SetValue("11:00 AM")
-			f.inputs[fieldEnd].SetValue("10:30 AM")
+			f.inputs[fieldEnd].SetValue("2026-12-03 10:30")
 			return f
 		}, fieldEnd, errEndBeforeStart},
 		{"edit: start cleared", func() timerForm {
@@ -576,18 +577,100 @@ func TestSubmitForm_EditSavesTimesAndBilling(t *testing.T) {
 
 func ptrTime(t time.Time) *time.Time { return &t }
 
-func TestSubmitEditEntryCmd_Errors(t *testing.T) {
-	d := newTestDB(t)
-	v := timerFormValues{task: "x", start: time.Now().Add(-time.Hour)}
-	if msgs := runCmd(t, submitEditEntryCmd(d, 999, v)); len(msgs) != 1 || msgs[0] != ErrMsg("Entry not found") {
-		t.Errorf("missing entry: msgs = %v, want Entry not found", msgs)
+// storedEntry is entry id as the database has it.
+func storedEntry(t *testing.T, d *db.DB, id int64) *model.Entry {
+	t.Helper()
+	entries, _ := d.ListEntries(0, "", "", true)
+	for _, e := range entries {
+		if e.ID == id {
+			return e
+		}
 	}
+	return nil
+}
+
+// editValues opens Edit entry on the stored entry id and reads it.
+func editValues(t *testing.T, d *db.DB, id int64, change func(*timerForm)) (timerForm, timerFormValues) {
+	t.Helper()
+	f := editForm(storedEntry(t, d, id), nil, nil)
+	if change != nil {
+		change(&f)
+	}
+	v, errs := validateTimerForm(f, time.Now())
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	return f, v
+}
+
+func TestSaveEditEntry_WriteError(t *testing.T) {
+	d := newTestDB(t)
 	e, _ := d.AddEntry(mustUncategorized(t, d), "t", "", time.Now().Add(-time.Hour), nil)
+	_, v := editValues(t, d, e.ID, nil)
 	v.projectID = 99999 // the foreign key fails
-	if msgs := runCmd(t, submitEditEntryCmd(d, e.ID, v)); len(msgs) != 1 {
-		t.Errorf("bad project: msgs = %v, want one ErrMsg", msgs)
-	} else if _, ok := msgs[0].(ErrMsg); !ok {
-		t.Errorf("bad project: msg = %T, want ErrMsg", msgs[0])
+	if err := saveEditEntry(d, e.ID, v); err == nil || errors.Is(err, errEditStale) || errors.Is(err, errEditGone) {
+		t.Errorf("err = %v, want the write's error", err)
+	}
+}
+
+func TestSaveEditEntry_GoneEntryCreatesNothing(t *testing.T) {
+	d := newTestDB(t)
+	e, _ := d.AddEntry(mustUncategorized(t, d), "t", "", time.Now().Add(-time.Hour), nil)
+	_, v := editValues(t, d, e.ID, func(f *timerForm) { f.inputs[fieldClient].SetValue("Brand New Co") })
+	if err := d.DeleteEntry(e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveEditEntry(d, e.ID, v); !errors.Is(err, errEditGone) {
+		t.Errorf("err = %v, want %v", err, errEditGone)
+	}
+	clients, _ := d.ListClients()
+	for _, c := range clients {
+		if c.Name == "Brand New Co" {
+			t.Error("a save for a gone entry created its client")
+		}
+	}
+}
+
+// A timer stopped by the CLI or the bar while Edit entry is open mustn't
+// be restarted by saving the stale form.
+func TestSubmitForm_EditRefusesAnEntryChangedElsewhere(t *testing.T) {
+	d := newTestDB(t)
+	e, _ := d.AddEntry(mustUncategorized(t, d), "Running", "", time.Now().Add(-time.Hour), nil)
+	m := NewTimers(d)
+	m.SetSize(100, 30)
+	m = m.setEntries(mustLoadEntries(d), e.ID)
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	if err := d.StopEntry(e.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.form.inputs[fieldTask].SetValue("Renamed")
+	got, cmd := m.submitForm(time.Now())
+	if got.mode != timersModeEdit || cmd != nil {
+		t.Fatalf("mode %v, cmd %v; want the form kept open and nothing run", got.mode, cmd)
+	}
+	if !strings.Contains(plain(got.View()), "✕ This entry changed elsewhere — reopen it to edit") {
+		t.Errorf("want the form error above the buttons:\n%s", plain(got.View()))
+	}
+	if s := storedEntry(t, d, e.ID); s.IsRunning() || s.Task != "Running" {
+		t.Errorf("stored entry = %+v, want it left stopped and unrenamed", s)
+	}
+}
+
+func TestEditEntry_ClosesWhenItsEntryIsGone(t *testing.T) {
+	m, _, e := confirmTimers(t)
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	var rest []*model.Entry
+	for _, x := range m.entries {
+		if x.ID != e.ID {
+			rest = append(rest, x)
+		}
+	}
+	got, cmd := m.Update(timerEntriesMsg(rest))
+	if got.mode != timersModeList {
+		t.Errorf("mode = %v, want Edit entry closed", got.mode)
+	}
+	if msgs := runCmd(t, cmd); len(msgs) != 1 || msgs[0] != ErrMsg(errEntryGone) {
+		t.Errorf("msgs = %v, want %q", msgs, errEntryGone)
 	}
 }
 
@@ -1013,17 +1096,90 @@ func TestTimerForm_TabKeepsAPartlyTypedNameAndArrowsChoose(t *testing.T) {
 	}
 }
 
-func TestSubmitEditEntryCmd_BlankClientAndProjectIsUncategorized(t *testing.T) {
+func TestSaveEditEntry_BlankClientAndProjectIsUncategorized(t *testing.T) {
 	d := newTestDB(t)
 	c, _ := d.CreateClient("Acme", 0)
 	p, _ := d.CreateProject(c.ID, "Web")
 	start := time.Now().Add(-2 * time.Hour)
 	e, _ := d.AddEntry(p.ID, "t", "", start, ptrTime(start.Add(time.Hour)))
-	v := timerFormValues{task: "t", start: start, end: ptrTime(start.Add(time.Hour))}
-	runCmd(t, submitEditEntryCmd(d, e.ID, v))
-	entries, _ := d.ListEntries(0, "", "", true)
-	if uncategorized := mustUncategorized(t, d); entries[0].ProjectID != uncategorized {
-		t.Errorf("project = %d, want the uncategorized project %d", entries[0].ProjectID, uncategorized)
+	_, v := editValues(t, d, e.ID, func(f *timerForm) {
+		f.inputs[fieldClient].SetValue("")
+		f.inputs[fieldProject].SetValue("")
+		f.clientID, f.projectID = 0, 0
+	})
+	if err := saveEditEntry(d, e.ID, v); err != nil {
+		t.Fatal(err)
+	}
+	if uncategorized := mustUncategorized(t, d); storedEntry(t, d, e.ID).ProjectID != uncategorized {
+		t.Errorf("project = %d, want the uncategorized project %d", storedEntry(t, d, e.ID).ProjectID, uncategorized)
+	}
+}
+
+func TestTimerForm_SameProjectNameUnderTwoClients(t *testing.T) {
+	acme, beta := mkClient(1, "Acme", 0), mkClient(2, "Beta", 0)
+	web1, web2, app := mkProject(1, "Website", acme), mkProject(2, "Website", beta), mkProject(3, "App", beta)
+	web1.ClientID, web2.ClientID, app.ClientID = 1, 2, 2
+
+	f := newTimerForm([]*model.Client{acme, beta}, []*model.Project{web1, web2, app})
+	f.focusField(fieldProject)
+	typeInto(&f, "website")
+	updateTimerFormFields(&f, keyTab)
+	if f.projectID != 0 || f.clientID != 0 || f.inputs[fieldProject].Value() != "website" {
+		t.Errorf("tab with two Websites: project %d, client %d, Project %q; want the text left as typed", f.projectID, f.clientID, f.inputs[fieldProject].Value())
+	}
+	if text := ansi.Strip(strings.Join(f.view(140, 36, "Save & start"), "\n")); !strings.Contains(text, "2 clients have website — pick one") {
+		t.Errorf("want the pick-one hint under Project:\n%s", text)
+	}
+
+	g := newTimerForm([]*model.Client{acme, beta}, []*model.Project{web1, web2, app})
+	g.focusField(fieldProject)
+	typeInto(&g, "app")
+	updateTimerFormFields(&g, keyTab)
+	if g.projectID != 3 || g.clientID != 2 {
+		t.Errorf("tab with one App: project %d, client %d; want App under Beta", g.projectID, g.clientID)
+	}
+}
+
+// A new timer from 23:30 to 00:15, typed as bare times at 00:20.
+func TestValidateTimerForm_NewTimerAcrossMidnight(t *testing.T) {
+	now := time.Date(2026, 12, 4, 0, 20, 0, 0, time.Local)
+	f := newTimerForm(nil, nil)
+	f.inputs[fieldTask].SetValue("Late fix")
+	f.inputs[fieldStart].SetValue("23:30")
+	f.inputs[fieldEnd].SetValue("00:15")
+	v, errs := validateTimerForm(f, now)
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	if want := time.Date(2026, 12, 3, 23, 30, 0, 0, time.Local); !v.start.Equal(want) {
+		t.Errorf("start = %v, want %v", v.start, want)
+	}
+	if want := time.Date(2026, 12, 4, 0, 15, 0, 0, time.Local); v.end == nil || !v.end.Equal(want) {
+		t.Errorf("end = %v, want %v", v.end, want)
+	}
+	// The checks still apply: an End after now is still in the future.
+	f.inputs[fieldEnd].SetValue("00:30")
+	if _, errs := validateTimerForm(f, now); errs[fieldEnd] != errEndFuture {
+		t.Errorf("End 00:30 at 00:20: errs = %v, want %q", errs, errEndFuture)
+	}
+}
+
+func TestValidateTimerForm_TypedEndInAKeptStartsMinute(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	p := mkProject(1, "Web", mkClient(1, "Acme", 0))
+	e := mkEntry(7, p, "Logo", time.Date(2026, 12, 3, 9, 5, 40, 0, time.Local), 60)
+	f := editForm(e, nil, nil)
+	f.inputs[fieldEnd].SetValue("09:05")
+	v, errs := validateTimerForm(f, now)
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v, want none for an End in the Start's minute", errs)
+	}
+	if v.end == nil || !v.end.Equal(v.start) || !v.start.Equal(e.StartTime) {
+		t.Errorf("start %v, end %v; want a zero-length entry at %v", v.start, v.end, e.StartTime)
+	}
+	f.inputs[fieldEnd].SetValue("09:04")
+	if _, errs := validateTimerForm(f, now); errs[fieldEnd] != errEndBeforeStart {
+		t.Errorf("End a minute earlier: errs = %v, want %q", errs, errEndBeforeStart)
 	}
 }
 

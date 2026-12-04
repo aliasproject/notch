@@ -17,6 +17,7 @@ package views
 // the start. Errors sit under their field.
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -122,6 +123,14 @@ type timerForm struct {
 	// stands, to be created.
 	choseClient, choseProject bool
 	clientExact, projectExact bool
+	// projectClash counts the projects named exactly as typed when there
+	// are several (under different clients, Client left blank): tab then
+	// leaves the name as typed, and Project asks for a pick.
+	projectClash int
+
+	// formErr is a problem with the whole form, shown above its buttons:
+	// the entry changed elsewhere since it opened.
+	formErr string
 
 	invoiced, paid bool
 
@@ -213,7 +222,7 @@ func (f *timerForm) rebuildProjectMatches() {
 	typed := strings.TrimSpace(f.inputs[fieldProject].Value())
 	query := strings.ToLower(typed)
 	f.projectMatches = nil
-	exact := false
+	exact, exactN := false, 0
 	for _, p := range f.allProjects {
 		if f.clientID != 0 && p.ClientID != f.clientID {
 			continue
@@ -225,6 +234,7 @@ func (f *timerForm) rebuildProjectMatches() {
 		switch {
 		case typed != "" && strings.EqualFold(p.Name, typed):
 			exact = true
+			exactN++
 			f.projectMatches = append([]dropdownItem{{id: p.ID, label: label}}, f.projectMatches...)
 		case query == "" || strings.Contains(strings.ToLower(p.Name), query):
 			f.projectMatches = append(f.projectMatches, dropdownItem{id: p.ID, label: label})
@@ -233,7 +243,11 @@ func (f *timerForm) rebuildProjectMatches() {
 	if typed != "" && !exact {
 		f.projectMatches = append(f.projectMatches, dropdownItem{id: 0, label: fmt.Sprintf("+ Create “%s”", typed)})
 	}
-	f.projectExact = exact
+	f.projectExact = exactN == 1
+	f.projectClash = 0
+	if exactN > 1 {
+		f.projectClash = exactN
+	}
 	if f.projectSel >= len(f.projectMatches) {
 		f.projectSel = 0
 	}
@@ -533,6 +547,11 @@ type timerFormValues struct {
 	end   *time.Time
 	// Billing, for Edit entry.
 	invoiced, paid bool
+	// For Edit entry, the entry as the form found it: the save refuses
+	// if it has changed since.
+	wasRunning bool
+	origStart  time.Time
+	origEnd    *time.Time
 }
 
 // validateTimerForm reads f's fields at now. errs maps each field that
@@ -555,6 +574,7 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 	}
 	v.notes = strings.TrimSpace(f.inputs[fieldNotes].Value())
 	v.invoiced, v.paid = f.invoiced, f.paid
+	v.wasRunning, v.origStart, v.origEnd = f.running, f.origStart, f.origEnd
 
 	startText := strings.TrimSpace(f.inputs[fieldStart].Value())
 	startNow := startText == "" || strings.EqualFold(startText, "now")
@@ -572,6 +592,10 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 		t, ok := parseFormTime(startText, now, day)
 		if f.entryID != 0 && startText == f.filledStart {
 			t, ok = f.origStart, true
+		}
+		// A new timer's bare Start later than now is last night's.
+		if _, bare := parseBareTime(startText, day); ok && bare && f.entryID == 0 && t.After(now) {
+			t = t.AddDate(0, 0, -1)
 		}
 		switch {
 		case !ok:
@@ -600,8 +624,23 @@ func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fiel
 			day = v.start
 		}
 		t, ok := parseFormTime(endText, now, day)
-		if f.origEnd != nil && endText == f.filledEnd {
+		endKept := f.origEnd != nil && endText == f.filledEnd
+		if endKept {
 			t, ok = *f.origEnd, true
+		}
+		// A new timer's bare End before its Start is past midnight.
+		if _, bare := parseBareTime(endText, day); ok && bare && f.entryID == 0 && startOK && t.Before(v.start) {
+			t = t.AddDate(0, 0, 1)
+		}
+		// The fields hold minutes while a kept time has seconds: an End
+		// typed in a kept Start's minute (or a Start typed in a kept End's)
+		// is the same moment, a zero-length entry.
+		if ok && startOK && t.Before(v.start) && t.Truncate(time.Minute).Equal(v.start.Truncate(time.Minute)) {
+			if endKept {
+				v.start = t
+			} else {
+				t = v.start
+			}
 		}
 		switch {
 		case !ok:
@@ -639,60 +678,85 @@ func parseFormTime(s string, now, day time.Time) (time.Time, bool) {
 			return t, true
 		}
 	}
+	return parseBareTime(s, day)
+}
+
+// parseBareTime reads a time of day alone ("9:05 AM", "17:30") on day's
+// date. ok is false for anything else, dates included.
+func parseBareTime(s string, day time.Time) (time.Time, bool) {
+	up := strings.ToUpper(strings.TrimSpace(s))
 	for _, layout := range []string{"15:04", "3:04 PM", "3:04PM", "3 PM", "3PM"} {
 		if t, err := time.ParseInLocation(layout, up, time.Local); err == nil {
-			day := day.Local()
-			return time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, time.Local), true
+			d := day.Local()
+			return time.Date(d.Year(), d.Month(), d.Day(), t.Hour(), t.Minute(), 0, 0, time.Local), true
 		}
 	}
 	return time.Time{}, false
 }
 
-// submitEditEntryCmd finds or creates the client and project, then writes
-// v to the entry entryID. Timers and Reports both save Edit entry with it;
-// extra are the caller's reloads, run with the "Entry updated" status.
-func submitEditEntryCmd(database *db.DB, entryID int64, v timerFormValues, extra ...tea.Cmd) tea.Cmd {
-	return func() tea.Msg {
-		resolvedProjectID, err := database.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
-		if err != nil {
-			return ErrMsg(err.Error())
-		}
-		entries, err := database.ListEntries(0, "", "", true)
-		if err != nil {
-			return ErrMsg(err.Error())
-		}
-		var target *model.Entry
-		for _, e := range entries {
-			if e.ID == entryID {
-				target = e
-				break
-			}
-		}
-		if target == nil {
-			return ErrMsg("Entry not found")
-		}
-		target.Task = v.task
-		target.Notes = v.notes
-		target.StartTime = v.start
-		target.EndTime = v.end
-		target.Invoiced, target.Paid = v.invoiced, v.paid
-		// Client and Project both blank means no project, as for
-		// `notch start` and a new timer: the uncategorized one.
-		if resolvedProjectID <= 0 {
-			if resolvedProjectID, err = database.EnsureUncategorizedProject(); err != nil {
-				return ErrMsg(err.Error())
-			}
-		}
-		target.ProjectID = resolvedProjectID
-		if err := database.UpdateEntry(target); err != nil {
-			return ErrMsg(err.Error())
-		}
-		batch := make(tea.BatchMsg, 0, len(extra)+2)
-		batch = append(batch, RunningChangedCmd())
-		batch = append(batch, extra...)
-		batch = append(batch, StatusCmd("Entry updated"))
-		return batch
+var (
+	errEditGone  = errors.New(errEntryGone)
+	errEditStale = errors.New(errEntryChanged)
+)
+
+// saveEditEntry writes v to the entry entryID. It checks the entry first,
+// before creating any client or project: errEditGone when it's been
+// deleted, errEditStale when its times or running state changed elsewhere
+// (the CLI or the bar) since the form opened, so a stale form can't
+// restart a stopped timer. Then it finds or creates the client and
+// project; both blank means the uncategorized project, as for
+// `notch start` and a new timer.
+func saveEditEntry(database *db.DB, entryID int64, v timerFormValues) error {
+	entries, err := database.ListEntries(0, "", "", true)
+	if err != nil {
+		return err
 	}
+	var target *model.Entry
+	for _, e := range entries {
+		if e.ID == entryID {
+			target = e
+			break
+		}
+	}
+	if target == nil {
+		return errEditGone
+	}
+	if target.IsRunning() != v.wasRunning || !target.StartTime.Equal(v.origStart) ||
+		(target.EndTime != nil && v.origEnd != nil && !target.EndTime.Equal(*v.origEnd)) {
+		return errEditStale
+	}
+	projectID, err := database.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
+	if err == nil && projectID <= 0 {
+		projectID, err = database.EnsureUncategorizedProject()
+	}
+	if err != nil {
+		return err
+	}
+	target.Task = v.task
+	target.Notes = v.notes
+	target.StartTime = v.start
+	target.EndTime = v.end
+	target.Invoiced, target.Paid = v.invoiced, v.paid
+	target.ProjectID = projectID
+	return database.UpdateEntry(target)
+}
+
+// submitEdit saves an Edit entry form, for Timers and Reports alike.
+// closeForm is false only when the form should stay open: a stale entry
+// (its form error is set) or a failed write. reload are the caller's
+// reloads, run after a save or when the entry turns out to be gone.
+func (f *timerForm) submitEdit(database *db.DB, v timerFormValues, reload ...tea.Cmd) (closeForm bool, cmd tea.Cmd) {
+	err := saveEditEntry(database, f.entryID, v)
+	switch {
+	case errors.Is(err, errEditStale):
+		f.formErr = errEntryChanged
+		return false, nil
+	case errors.Is(err, errEditGone):
+		return true, tea.Batch(append(reload, ErrCmd(errEntryGone))...)
+	case err != nil:
+		return false, ErrCmd(err.Error())
+	}
+	return true, tea.Batch(append(append([]tea.Cmd{RunningChangedCmd()}, reload...), StatusCmd("Entry updated"))...)
 }
 
 // ── View ──────────────────────────────────────────────────────────────────────
@@ -719,6 +783,9 @@ func (f timerForm) view(w, h int, saveLabel string) []string {
 	}
 	project := field("Project", fieldProject)
 	project.suggests = true
+	if f.projectClash > 1 && f.projectID == 0 {
+		project.hint = fmt.Sprintf("%d clients have %s — pick one", f.projectClash, strings.TrimSpace(f.inputs[fieldProject].Value()))
+	}
 	if f.focusIdx == fieldProject && f.showProjectDrop && len(f.projectMatches) > 0 {
 		project.suggest = func(n int) []string { return suggestions(f.projectMatches, f.projectSel, sw, n) }
 	}
@@ -726,7 +793,7 @@ func (f timerForm) view(w, h int, saveLabel string) []string {
 	save := modalButton{label: saveLabel, kind: buttonPrimary, focused: f.focusIdx == fieldSave}
 	cancel := modalButton{label: "Cancel", kind: buttonSecondary, focused: f.focusIdx == fieldCancel}
 
-	fm := formModal{left: []modalButton{save, cancel}, hint: "tab next · esc close"}
+	fm := formModal{left: []modalButton{save, cancel}, hint: "tab next · esc close", err: f.formErr}
 	if f.entryID == 0 {
 		fm.title = "New timer"
 		task.hint = "end it with @client/project to fill both"
