@@ -624,28 +624,6 @@ func TestInit(t *testing.T) {
 	}
 }
 
-func TestListColWidths(t *testing.T) {
-	// Wide: projectCol clamps to its max of 44.
-	wide := TimersModel{width: 300}
-	taskCol, projectCol := wide.listColWidths()
-	if projectCol != 44 {
-		t.Errorf("projectCol with very wide view = %d, want clamped to 44", projectCol)
-	}
-	if taskCol < 18 {
-		t.Errorf("taskCol = %d, want >= 18", taskCol)
-	}
-
-	// Narrow: both columns clamp to their minimum of 18.
-	narrow := TimersModel{width: 20}
-	taskCol2, projectCol2 := narrow.listColWidths()
-	if projectCol2 != 18 {
-		t.Errorf("projectCol with narrow view = %d, want clamped to 18", projectCol2)
-	}
-	if taskCol2 != 18 {
-		t.Errorf("taskCol with narrow view = %d, want clamped to 18", taskCol2)
-	}
-}
-
 func TestSelectedEntry_OutOfBounds(t *testing.T) {
 	neg := TimersModel{cursor: -1}
 	if e := neg.selectedEntry(); e != nil {
@@ -677,8 +655,8 @@ func TestFriendlyDay(t *testing.T) {
 		t.Errorf("friendlyDay(yesterday) = %q, want %q", got, "Yesterday")
 	}
 	older := today.AddDate(0, 0, -10)
-	if got := friendlyDayAt(older, now); got != older.Format("Mon, Jan 2") {
-		t.Errorf("friendlyDay(10 days ago) = %q, want %q", got, older.Format("Mon, Jan 2"))
+	if got := friendlyDayAt(older, now); got != older.Format("Mon Jan 2") {
+		t.Errorf("friendlyDay(10 days ago) = %q, want %q", got, older.Format("Mon Jan 2"))
 	}
 }
 
@@ -1936,45 +1914,6 @@ func TestViewList_Populated(t *testing.T) {
 	}
 }
 
-// TestViewList_NoteMarker checks the "• " prefix that flags a row as having
-// notes — the only other places notes show are the detail pane (for
-// whichever single row is currently selected) and the edit form, so without
-// a marker in the table itself, a row's notes are easy to miss unless you
-// happen to select that exact row.
-func TestViewList_NoteMarker(t *testing.T) {
-	c := mkClient(1, "Acme", 0)
-	p := mkProject(1, "Web", c)
-	base := time.Date(2024, 5, 1, 9, 0, 0, 0, time.Local)
-
-	withNotes := mkEntry(1, p, "has notes task", base.Add(time.Hour), 30)
-	withNotes.Notes = "important context"
-	withoutNotes := mkEntry(2, p, "plain task", base, 30)
-
-	m := TimersModel{width: 120, height: 30, entries: []*model.Entry{withNotes, withoutNotes}}
-	m.recomputeFiltered()
-	got := m.viewList()
-
-	lines := strings.Split(got, "\n")
-	var notedLine, plainLine string
-	for _, l := range lines {
-		if strings.Contains(l, "has notes task") {
-			notedLine = l
-		}
-		if strings.Contains(l, "plain task") {
-			plainLine = l
-		}
-	}
-	if notedLine == "" || plainLine == "" {
-		t.Fatalf("could not find both task rows in output:\n%s", got)
-	}
-	if !strings.Contains(notedLine, "• has notes task") {
-		t.Errorf("row for entry with notes should show the '• ' marker directly before its task text, got %q", notedLine)
-	}
-	if strings.Contains(plainLine, "•") {
-		t.Errorf("row for entry without notes should not show the marker, got %q", plainLine)
-	}
-}
-
 func TestViewList_ScrollIndicators(t *testing.T) {
 	c := mkClient(1, "Acme", 0)
 	p := mkProject(1, "Web", c)
@@ -1986,7 +1925,7 @@ func TestViewList_ScrollIndicators(t *testing.T) {
 
 	// Small height forces scrolling. Cursor at the top -> offset 0, "more
 	// below" (▼) but not "more above".
-	top := TimersModel{width: 120, height: 12, entries: entries, cursor: 0}
+	top := TimersModel{width: 120, height: 18, entries: entries, cursor: 0}
 	top.recomputeFiltered()
 	gotTop := top.viewList()
 	if !strings.Contains(gotTop, "▼") {
@@ -1994,7 +1933,7 @@ func TestViewList_ScrollIndicators(t *testing.T) {
 	}
 
 	// Cursor at the bottom -> offset > 0, "more above" (▲).
-	bottom := TimersModel{width: 120, height: 12, entries: entries, cursor: len(entries) - 1}
+	bottom := TimersModel{width: 120, height: 18, entries: entries, cursor: len(entries) - 1}
 	bottom.recomputeFiltered()
 	bottom.cursor = len(bottom.filtered) - 1
 	gotBottom := bottom.viewList()
@@ -2018,81 +1957,17 @@ func TestViewList_ConfirmDeleteModal(t *testing.T) {
 	if !strings.Contains(got, "This cannot be undone") {
 		t.Errorf("viewList() confirm-delete modal should show the warning, got:\n%s", got)
 	}
-	// The table itself must still be visible around/behind the modal — the
-	// whole point of an overlay vs. the old full-pane swap. The modal is
-	// centered over the table and covers the middle columns of this narrow
-	// test width, so check header cells past its right edge instead of ones
-	// it happens to sit on top of.
-	if !strings.Contains(got, "Status") || !strings.Contains(got, "Earned") {
+	// The list itself must still be visible around/behind the modal — the
+	// whole point of an overlay vs. a full-pane swap. The modal is centered
+	// over the list, so check rows above and below it.
+	if !strings.Contains(got, "Range") || !strings.Contains(got, "1 entry") {
 		t.Errorf("viewList() in confirm-delete mode should still show the table underneath the modal, got:\n%s", got)
 	}
 }
 
 // ── renderDetailPane ──────────────────────────────────────────────────────────
 
-func TestRenderDetailPane_Branches(t *testing.T) {
-	c := mkClient(1, "Acme", 0)
-	p := mkProject(1, "Web", c)
-	e := mkEntry(1, p, "t", time.Now(), 30)
-
-	// Confirm-delete no longer swaps this pane for a warning — that's now a
-	// floating modal (see viewList/renderConfirmModal) — so it renders the
-	// same selected-entry detail as any other mode.
-	deleting := TimersModel{mode: timersModeConfirmDelete, filtered: []*model.Entry{e}, cursor: 0}
-	if got := deleting.renderDetailPane(); got == "" {
-		t.Error("renderDetailPane in confirm-delete mode with a selected entry should still render its detail")
-	}
-
-	selected := TimersModel{filtered: []*model.Entry{e}, cursor: 0}
-	if got := selected.renderDetailPane(); got == "" {
-		t.Error("renderDetailPane with a selected entry should render its detail, got empty string")
-	}
-
-	none := TimersModel{}
-	if got := none.renderDetailPane(); got != "" {
-		t.Errorf("renderDetailPane with nothing selected = %q, want empty string", got)
-	}
-}
-
 // ── renderDetail ──────────────────────────────────────────────────────────────
-
-func TestRenderDetail_Variants(t *testing.T) {
-	c := mkClient(1, "Acme", 50)
-	p := mkProject(1, "Web", c)
-	m := TimersModel{width: 100}
-
-	t.Run("running, no notes", func(t *testing.T) {
-		e := mkRunningEntry(1, p, "task", time.Now())
-		out := m.renderDetail(e)
-		lines := strings.Split(out, "\n")
-		if len(lines) != entryDetailLines {
-			t.Errorf("renderDetail for a running entry with no notes should still render %d fixed lines (with a placeholder Notes line), got %d: %q", entryDetailLines, len(lines), out)
-		}
-		if !strings.Contains(out, "Notes") {
-			t.Errorf("renderDetail should always include a Notes line (placeholder when empty), got %q", out)
-		}
-	})
-	t.Run("finished with notes", func(t *testing.T) {
-		e := mkEntry(2, p, "task", time.Now().Add(-time.Hour), 30)
-		e.Notes = "hello world"
-		out := m.renderDetail(e)
-		if !strings.Contains(out, "hello world") {
-			t.Errorf("renderDetail should include notes, got %q", out)
-		}
-		if !strings.Contains(out, "–") {
-			t.Errorf("renderDetail for a finished entry should show an end-time separator, got %q", out)
-		}
-	})
-	t.Run("long notes truncate instead of wrapping", func(t *testing.T) {
-		e := mkEntry(3, p, "task", time.Now().Add(-time.Hour), 30)
-		e.Notes = strings.Repeat("a very long note that would wrap ", 10)
-		out := m.renderDetail(e)
-		lines := strings.Split(out, "\n")
-		if len(lines) != entryDetailLines {
-			t.Errorf("renderDetail with a long note should still render %d fixed lines, got %d: %q", entryDetailLines, len(lines), out)
-		}
-	})
-}
 
 // ── rowsBudget / clampOffset ──────────────────────────────────────────────────
 
@@ -2113,8 +1988,8 @@ func TestRowsBudget(t *testing.T) {
 	}
 
 	tiny := TimersModel{height: 0}
-	if got := tiny.rowsBudget(); got != 1 {
-		t.Errorf("rowsBudget() with a tiny height = %d, want clamped to 1", got)
+	if got := tiny.rowsBudget(); got != 2 {
+		t.Errorf("rowsBudget() with a tiny height = %d, want clamped to 2 (a sticky day header and the cursor's row)", got)
 	}
 }
 
@@ -2146,7 +2021,7 @@ func TestClampOffset(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		many = append(many, mkEntry(int64(i+1), p, "t", base.Add(time.Duration(i)*time.Hour), 10))
 	}
-	scroll := TimersModel{height: 15, filtered: many, cursor: len(many) - 1}
+	scroll := TimersModel{height: 19, filtered: many, cursor: len(many) - 1}
 	scroll.clampOffset()
 	if scroll.offset <= 0 {
 		t.Errorf("clampOffset with cursor at the bottom: offset = %d, want > 0", scroll.offset)
@@ -2181,7 +2056,7 @@ func TestClampOffset(t *testing.T) {
 // scrolled off, so it should stay visible for every cursor position within
 // a group, switching only once the cursor crosses into the next group.
 //
-// Entries are on fixed past dates so friendlyDay returns "Mon, Jan
+// Entries are on fixed past dates so friendlyDay returns "Mon Jan
 // 2"-style labels instead of "Today"/"Yesterday" — the latter would also
 // match the unrelated "Timers · Today" range-label in the title (m.preset
 // defaults to timersPresetToday), making a text search ambiguous. dayA is
@@ -2205,7 +2080,7 @@ func TestViewList_DayHeaderStaysStickyWhileScrolling(t *testing.T) {
 		entries = append(entries, mkEntry(int64(i+100), p, fmt.Sprintf("b-%d", i), dayB.Add(-time.Duration(i)*time.Hour), 10))
 	}
 
-	m := TimersModel{width: 100, height: 15, entries: entries}
+	m := TimersModel{width: 100, height: 19, entries: entries}
 	m.recomputeFiltered()
 
 	// Walk the cursor down through every entry of group A one row at a
@@ -2252,7 +2127,7 @@ func TestViewList_HeightStaysConstantAcrossStickyHeaderBoundary(t *testing.T) {
 				entries = append(entries, mkEntry(int64(i+1), p, fmt.Sprintf("t-%d", i), base.Add(-time.Duration(i)*time.Hour), 10))
 			}
 
-			m := TimersModel{width: 100, height: 15, entries: entries}
+			m := TimersModel{width: 100, height: 19, entries: entries}
 			m.recomputeFiltered()
 
 			var heights []int
@@ -2438,38 +2313,6 @@ func TestRenderDropdown_ManyItemsWindowed(t *testing.T) {
 
 // ── statusLabel / invoiceLabel / billingStr ──────────────────────────────────
 
-func TestStatusLabel(t *testing.T) {
-	c := mkClient(1, "Acme", 50)
-	p := mkProject(1, "Web", c)
-
-	// Running is unflagged (like any other pending entry) — no badge, just
-	// muted "pending" text; the row's own green highlight already conveys
-	// that it's running.
-	running := mkRunningEntry(1, p, "t", time.Now())
-	if got := statusLabel(running, cBg); !strings.Contains(got, "pending") {
-		t.Errorf("statusLabel(running, cBg) = %q, want it to mention 'pending'", got)
-	}
-
-	paid := mkEntry(2, p, "t", time.Now().Add(-time.Hour), 30)
-	paid.Invoiced, paid.Paid = true, true
-	if got := statusLabel(paid, cBg); !strings.Contains(got, "PAID") {
-		t.Errorf("statusLabel(paid, cBg) = %q, want it to mention 'PAID'", got)
-	}
-
-	invoiced := mkEntry(3, p, "t", time.Now().Add(-time.Hour), 30)
-	invoiced.Invoiced = true
-	if got := statusLabel(invoiced, cBg); !strings.Contains(got, "INVOICED") {
-		t.Errorf("statusLabel(invoiced, cBg) = %q, want it to mention 'INVOICED'", got)
-	}
-
-	// Pending is the unflagged default — plain muted text, no badge, same
-	// term invoiceLabel's default case uses in the detail pane.
-	pending := mkEntry(4, p, "t", time.Now().Add(-time.Hour), 30)
-	if got := statusLabel(pending, cBg); !strings.Contains(got, "pending") {
-		t.Errorf("statusLabel(pending, cBg) = %q, want it to mention 'pending'", got)
-	}
-}
-
 func TestInvoiceLabel(t *testing.T) {
 	c := mkClient(1, "Acme", 50)
 	p := mkProject(1, "Web", c)
@@ -2492,29 +2335,6 @@ func TestInvoiceLabel(t *testing.T) {
 	}
 }
 
-func TestBillingStr(t *testing.T) {
-	c := mkClient(1, "Acme", 50)
-	p := mkProject(1, "Web", c)
-	free := mkClient(2, "Freebie", 0)
-	pFree := mkProject(2, "OSS", free)
-
-	billable := mkEntry(1, p, "t", time.Now().Add(-time.Hour), 60)
-	if got := billingStr(billable); got != "$50.00" {
-		t.Errorf("billingStr(1hr @ $50/hr) = %q, want %q", got, "$50.00")
-	}
-
-	zeroRate := mkEntry(2, pFree, "t", time.Now().Add(-time.Hour), 30)
-	if got := billingStr(zeroRate); got != "—" {
-		t.Errorf("billingStr(zero rate) = %q, want %q", got, "—")
-	}
-
-	noProject := mkEntry(3, p, "t", time.Now().Add(-time.Hour), 30)
-	noProject.Project = nil
-	if got := billingStr(noProject); got != "—" {
-		t.Errorf("billingStr(no project) = %q, want %q", got, "—")
-	}
-}
-
 // ── clampOffset: stale offset from a shrunk list ─────────────────────────────
 
 func TestClampOffset_StaleOffsetClampedToNewRange(t *testing.T) {
@@ -2526,7 +2346,7 @@ func TestClampOffset_StaleOffsetClampedToNewRange(t *testing.T) {
 		many = append(many, mkEntry(int64(i+1), p, "t", base.Add(time.Duration(i)*time.Hour), 10))
 	}
 
-	m := TimersModel{height: 15, filtered: many, cursor: len(many) - 1}
+	m := TimersModel{height: 19, filtered: many, cursor: len(many) - 1}
 	m.clampOffset()
 	if m.offset == 0 {
 		t.Fatal("expected a nonzero offset after scrolling to the bottom of a long list")
@@ -2578,7 +2398,7 @@ func TestClampOffset_NegativeOffsetDefensivelyClamped(t *testing.T) {
 		many = append(many, mkEntry(int64(i+1), p, "t", base.Add(time.Duration(i)*time.Hour), 10))
 	}
 
-	m := TimersModel{height: 15, filtered: many, cursor: -1, offset: -50}
+	m := TimersModel{height: 19, filtered: many, cursor: -1, offset: -50}
 	m.clampOffset()
 	if m.offset < 0 {
 		t.Errorf("offset = %d, want clamped to >= 0", m.offset)

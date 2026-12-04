@@ -316,13 +316,20 @@ func renderPalette(t *Tokens) ([]byte, error) {
 		fmt.Fprintf(&b, "\t%s = %q\n", goName(tok.Name), v)
 	}
 	b.WriteString(")\n\n")
-	gutter, err := integer(t.Spacing, "tui-gutter")
-	if err != nil {
-		return nil, err
+	for _, c := range []struct{ token, name string }{
+		{"tui-gutter", "Gutter"},
+		{"tui-margin", "Margin"},
+		{"tui-wide", "WideMin"},
+		{"tui-detail-width", "DetailWidth"},
+	} {
+		v, err := integer(t.Spacing, c.token)
+		if err != nil {
+			return nil, err
+		}
+		b.WriteString(comment("", c.name+" ("+c.token+"). "+usage(t.Spacing, c.token)))
+		fmt.Fprintf(&b, "const %s = %d\n\n", c.name, v)
 	}
-	b.WriteString(comment("", "Gutter (tui-gutter). "+usage(t.Spacing, "tui-gutter")))
-	fmt.Fprintf(&b, "const Gutter = %d\n", gutter)
-	return format.Source([]byte(b.String()))
+	return format.Source([]byte(strings.TrimRight(b.String(), "\n") + "\n"))
 }
 
 func renderLayout(t *Tokens) ([]byte, error) {

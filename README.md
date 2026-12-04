@@ -8,7 +8,7 @@ Track time entries, manage clients and projects, set billing rates, mark work as
 
 ## Features
 
-- **Timer tracking** — start/stop timers on tasks, see the live elapsed time in the bottom status bar
+- **Timer tracking** — start/stop timers on tasks, see the live elapsed time in the tab bar on every tab
 - **Clients & Projects** — full CRUD, clients on their own tab with project management next door
 - **Billing rates** — set an hourly rate per client; earnings calculated automatically
 - **Invoice & payment tracking** — mark entries as invoiced and/or paid
@@ -217,6 +217,11 @@ That rewrites the generated files (marked as generated; never edit them by hand)
 | `space`   | Start / stop selected entry's timer                |
 | `i`       | Toggle invoiced status                             |
 | `p`       | Toggle paid status (entry must be invoiced first)  |
+| `r`       | Resume: start the selected entry's task again      |
+| `t` / `w` / `m` / `a` | Range: today, this week, this month, all time |
+| `y`       | Range: yesterday                                   |
+| `f`       | Range: custom dates                                |
+| `enter`   | Under 120 columns: open the selected entry's details |
 | `esc`     | Cancel / back                                      |
 
 ### New / Edit timer form
@@ -329,16 +334,17 @@ notch/
     │   └── db.go              # SQLite persistence (modernc.org/sqlite, pure Go)
     ├── theme/
     │   ├── theme.go           # Palette type, desktop theme and theme.conf loading, live reload
-    │   └── tokens_gen.go      # Generated: the built-in palette, glyphs and gutter
+    │   └── tokens_gen.go      # Generated: the built-in palette, glyphs and TUI layout sizes
     ├── status/
     │   └── status.go          # `notch status` output formatting (text/JSON)
     └── ui/
-        ├── app.go             # Root Bubble Tea model, tab router, header/footer
+        ├── app.go             # Root Bubble Tea model, tab router, tab bar and hotkey line
         ├── styles.go          # Layout helpers (content width and padding)
         ├── layout_gen.go      # Generated: layout constants (max width, chrome rows)
         └── views/
             ├── common.go      # Shared types, messages, styles, key maps, helpers
             ├── timers.go      # Timers tab — list, start/stop, edit, invoice/pay
+            ├── timers_view.go # Timers list screen: hero, range chips, day groups, detail pane
             ├── projects.go    # Projects tab — flat project list w/ client picker
             ├── clients.go     # Clients tab — client CRUD with billing rate
             └── reports.go     # Reports tab — date-filtered summary + cards

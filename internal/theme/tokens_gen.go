@@ -46,16 +46,30 @@ const (
 	GlyphCursor = "▌"
 	// The dot in the footer: in the running pill, and in subtle when idle.
 	GlyphLive = "●"
-	// Status: not invoiced yet. Redesign (ALI-2615): not drawn yet.
+	// Status: not invoiced yet, in subtle.
 	GlyphUnbilled = "○"
-	// Status: invoiced, not paid. Redesign (ALI-2615): not drawn yet.
+	// Status: invoiced, not paid, in accent.
 	GlyphInvoiced = "◐"
-	// Status: paid. Redesign (ALI-2615): not drawn yet.
+	// Status: paid, in success.
 	GlyphPaid = "●"
-	// Status: the timer is running. Redesign (ALI-2615): not drawn yet.
+	// Status: the timer is running, in success; also marks the running timer in
+	// the compact hero.
 	GlyphRunning = "▶"
 )
 
 // Gutter (tui-gutter). TUI: columns before every list row for the row cursor
 // (glyph-cursor and a space). Report columns leave the same room.
 const Gutter = 2
+
+// Margin (tui-margin). TUI: blank columns on each side of the content column,
+// and before the tab bar's wordmark.
+const Margin = 2
+
+// WideMin (tui-wide). TUI: the narrowest terminal that gets the wide layout:
+// the Timers hero with block digits, the CLIENT › PROJECT column and the
+// entry detail pane. Narrower terminals get the compact layout.
+const WideMin = 120
+
+// DetailWidth (tui-detail-width). TUI: the entry detail pane's width, borders
+// included, beside the Timers list in the wide layout.
+const DetailWidth = 42

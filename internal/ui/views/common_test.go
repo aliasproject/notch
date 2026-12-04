@@ -154,10 +154,10 @@ func TestUsableWidth(t *testing.T) {
 		want int
 	}{
 		{0, 0},
-		{6, 6},
-		{7, 1},
-		{20, 14},
-		{100, 94},
+		{4, 4},
+		{5, 1},
+		{20, 16},
+		{100, 96},
 	}
 	for _, c := range cases {
 		if got := usableWidth(c.w); got != c.want {

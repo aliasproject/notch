@@ -626,10 +626,10 @@ func maxInt(a, b int) int {
 // usableWidth returns the width available for view content inside the
 // centered content column, accounting for the column's horizontal padding.
 func usableWidth(w int) int {
-	if w <= 6 {
+	if w <= 2*theme.Margin {
 		return w
 	}
-	return w - 6
+	return w - 2*theme.Margin
 }
 
 // hRule draws a horizontal line using the border color.

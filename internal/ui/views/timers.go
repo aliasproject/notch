@@ -7,50 +7,11 @@ import (
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
-	"github.com/aliasproject/notch/internal/theme"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
-
-// ── Table columns ─────────────────────────────────────────────────────────────
-//
-// Mirrors the fixed-column + flexible-column layout used by the other three
-// views (see ProjectsModel.listColWidths, ReportsModel.mainColWidths):
-// short columns get a fixed width, TASK/PROJECT split whatever is left.
-
-const (
-	tColGutter = theme.Gutter
-	// tColStatus must fit the widest badge renderBadge produces: Padding(0, 1)
-	// on each side of "INVOICED" (8 chars) = 10. Narrower than that and the
-	// row overflows past its intended width, which wraps EARNED onto the
-	// next line instead of truncating.
-	tColStatus   = 12
-	tColDuration = 11
-	tColEarned   = 12
-)
-
-// listColWidths returns the TASK and PROJECT column widths so the table
-// spans the full available content width. PROJECT gets an even split (not a
-// smaller share): its cell renders "Client › Project" concatenated, which
-// tends to run longer than a single TASK description, so a Task-heavy split
-// left PROJECT truncating far more often than TASK did.
-func (m TimersModel) listColWidths() (taskCol, projectCol int) {
-	avail := usableWidth(m.width) - tColGutter - tColStatus - tColDuration - tColEarned
-	projectCol = avail / 2
-	if projectCol < 18 {
-		projectCol = 18
-	}
-	if projectCol > 44 {
-		projectCol = 44
-	}
-	taskCol = avail - projectCol
-	if taskCol < 18 {
-		taskCol = 18
-	}
-	return taskCol, projectCol
-}
 
 // ── Modes ─────────────────────────────────────────────────────────────────────
 
@@ -92,7 +53,10 @@ type timersKeyMap struct {
 	Today     key.Binding
 	Yesterday key.Binding
 	Week      key.Binding
+	Month     key.Binding
 	All       key.Binding
+	Resume    key.Binding
+	Details   key.Binding
 	Filter    key.Binding
 	Confirm   key.Binding
 	Cancel    key.Binding
@@ -110,7 +74,10 @@ var timersKeys = timersKeyMap{
 	Today:     key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "today")),
 	Yesterday: key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "yesterday")),
 	Week:      key.NewBinding(key.WithKeys("w"), key.WithHelp("w", "this week")),
+	Month:     key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "this month")),
 	All:       key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "all time")),
+	Resume:    key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "resume")),
+	Details:   key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "details")),
 	Filter:    key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "custom range")),
 	Confirm:   key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "confirm")),
 	Cancel:    key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
@@ -368,6 +335,11 @@ type TimersModel struct {
 	fromInput textinput.Model
 	toInput   textinput.Model
 	filterIdx int
+
+	// detailOpen shows the selected entry's detail pane over the list in
+	// the compact layout (enter opens it, enter or esc closes it). The wide
+	// layout always shows the pane.
+	detailOpen bool
 }
 
 type timersPreset int
@@ -376,6 +348,7 @@ const (
 	timersPresetToday timersPreset = iota
 	timersPresetYesterday
 	timersPresetWeek
+	timersPresetMonth
 	timersPresetAll
 	timersPresetCustom
 )
@@ -515,7 +488,7 @@ func friendlyDayAt(t, now time.Time) string {
 	case day.Equal(today.AddDate(0, 0, -1)):
 		return "Yesterday"
 	default:
-		return t.Format("Mon, Jan 2")
+		return t.Format("Mon Jan 2")
 	}
 }
 
@@ -540,18 +513,6 @@ func parseLocalDateTime(s string) (t time.Time, ok bool) {
 	return t, err == nil
 }
 
-// renderDetailPane returns the content below the table: the selected entry's
-// detail. Delete confirmation is a floating modal (see viewList) rather than
-// a swap of this pane, so it doesn't need a case here. Used by both
-// rowsBudget (to size the scroll window) and viewList (to render it), so the
-// two stay in sync by construction.
-func (m TimersModel) renderDetailPane() string {
-	if e := m.selectedEntry(); e != nil {
-		return m.renderDetail(e)
-	}
-	return ""
-}
-
 // rowsBudget returns how many render lines (day headers + entry rows,
 // including a synthesized sticky day header when one is needed — see
 // viewList) fit between the header and the detail pane given the current
@@ -560,19 +521,8 @@ func (m TimersModel) renderDetailPane() string {
 // rather than being added on top, so the table's total rendered height
 // stays constant whether or not the window happens to start mid-day.
 func (m TimersModel) rowsBudget() int {
-	detailLines := 1
-	if m.selectedEntry() != nil {
-		detailLines = entryDetailLines
-	}
-	// fixed chrome: header + blank + table header + divider + footer divider
-	// + footer totals row + blank = 7 lines. m.height is the column height
-	// including its Padding(1, 3), so the usable content area is
-	// m.height - 2.
-	budget := m.height - 2 - 7 - detailLines
-	if budget < 1 {
-		budget = 1
-	}
-	return budget
+	// At least two: a sticky day header plus the cursor's row.
+	return max(2, m.innerHeight()-m.fixedRows())
 }
 
 // windowEnd returns the end index (exclusive) into lines for the window
@@ -659,16 +609,21 @@ func (m TimersModel) Help() []Hotkey {
 	case timersModeFilter:
 		return []Hotkey{{"tab", "switch"}, {"enter", "apply"}, {"esc", "cancel"}}
 	default:
+		if !m.wide() {
+			return []Hotkey{
+				{"n", "new"},
+				{"space", "start/stop"},
+				{"e", "edit"},
+				{"enter", "details"},
+			}
+		}
 		return []Hotkey{
 			{"n", "new"},
+			{"space", "start/stop"},
 			{"e", "edit"},
+			{"i", "invoiced"},
+			{"p", "paid"},
 			{"d", "delete"},
-			{"space", "toggle"},
-			{"t", "today"},
-			{"y", "yesterday"},
-			{"w", "week"},
-			{"a", "all"},
-			{"f", "range"},
 		}
 	}
 }
@@ -792,6 +747,29 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		m.toInput.SetValue(m.dateTo)
 		m.cursor = 0
 		m.recomputeFiltered()
+
+	case key.Matches(msg, timersKeys.Month):
+		now := time.Now().Local()
+		m.dateFrom = now.Format("2006-01") + "-01"
+		m.dateTo = now.Format("2006-01-02")
+		m.preset = timersPresetMonth
+		m.fromInput.SetValue(m.dateFrom)
+		m.toInput.SetValue(m.dateTo)
+		m.cursor = 0
+		m.recomputeFiltered()
+
+	case key.Matches(msg, timersKeys.Resume):
+		if entry := m.selectedEntry(); entry != nil && !entry.IsRunning() {
+			return m, m.startCmd(entry.ProjectID, entry.Task)
+		}
+
+	case key.Matches(msg, timersKeys.Details):
+		// The wide layout always shows the pane, so enter only opens it
+		// over the compact one.
+		m.detailOpen = !m.wide() && !m.detailOpen && m.selectedEntry() != nil
+
+	case key.Matches(msg, timersKeys.Cancel):
+		m.detailOpen = false
 
 	case key.Matches(msg, timersKeys.All):
 		m.dateFrom, m.dateTo = "", ""
@@ -1395,14 +1373,6 @@ func (m TimersModel) View() string {
 
 // ── List view ─────────────────────────────────────────────────────────────────
 
-// renderHeader renders the "Timers  ·  <range>" title line, mirroring
-// ReportsModel.renderHeader so the two views read consistently.
-func (m TimersModel) renderHeader() string {
-	return StyleTitle.Render("Timers") +
-		StyleMuted.Render("  ·  ") +
-		StyleMuted.Render(m.rangeLabel())
-}
-
 // rangeLabel describes the currently active filter in friendly terms. For the
 // four quick-filter presets it names the preset outright ("This Week", "All
 // time") rather than deriving a label from dateFrom/dateTo — otherwise, once
@@ -1425,6 +1395,8 @@ func (m TimersModel) rangeLabelAt(now time.Time) string {
 		return "Yesterday"
 	case timersPresetWeek:
 		return "This Week"
+	case timersPresetMonth:
+		return "This Month"
 	case timersPresetAll:
 		return "All time"
 	}
@@ -1464,243 +1436,6 @@ func (m TimersModel) rangeLabelAt(now time.Time) string {
 
 func (m TimersModel) renderFilterBar() string {
 	return renderDateFilterBar(m.fromInput, m.toInput, m.filterIdx)
-}
-
-func (m TimersModel) viewList() string {
-	header := m.renderHeader()
-
-	if m.mode == timersModeFilter {
-		return header + "\n\n" + m.renderFilterBar()
-	}
-
-	if len(m.filtered) == 0 {
-		return header + "\n\n" + m.viewEmptyState()
-	}
-
-	// Window the render lines (day headers + entry rows) so long lists scroll
-	// instead of overflowing the view.
-	lines := m.buildLines()
-	budget := m.rowsBudget()
-	m.clampOffset()
-	start := m.offset
-	if start < 0 {
-		start = 0
-	}
-
-	// windowEnd accounts for the sticky day header synthesized below when
-	// start doesn't already land on one — it takes one of the budgeted
-	// slots rather than being added on top of it, so the table's rendered
-	// height stays constant whether or not the window happens to start
-	// mid-day (see windowEnd's doc comment).
-	end := windowEnd(lines, start, budget)
-	visible := lines[start:end]
-
-	taskCol, projectCol := m.listColWidths()
-	contentW := tColStatus + taskCol + projectCol + tColDuration + tColEarned
-
-	var out []string
-	// 1-column blank ahead of "Task" reserves the same slot data rows use
-	// for their "•" notes marker (see below), so the header label and the
-	// task text beneath it start at the same column either way.
-	out = append(out, RowPrefix(false)+
-		lipgloss.NewStyle().Background(cBg).Render(" ")+
-		StyleTableHeader.Width(taskCol-1).Render("Task")+
-		StyleTableHeader.Width(projectCol).Render("Project")+
-		StyleTableHeader.Width(tColDuration).Align(lipgloss.Right).Render("Duration")+
-		StyleTableHeader.Width(tColStatus).Render("Status")+
-		StyleTableHeader.Width(tColEarned).Align(lipgloss.Right).Render("Earned"))
-
-	// divider doubles as a scroll indicator (▲ = more above, ▼ = more below).
-	// It spans the gutter too (unlike the header/data rows, which reserve the
-	// gutter for the cursor), so its width is the full row width, derived from
-	// the actual column widths so it stays aligned even when minimums clamp.
-	divW := tColGutter + contentW
-	runes := []rune(strings.Repeat("─", divW))
-	if start > 0 {
-		runes[0] = '▲'
-	}
-	if end < len(lines) {
-		runes[divW-1] = '▼'
-	}
-	out = append(out, StyleTableDiv.Render(string(runes)))
-	chromeLines := len(out) // column titles + divider, not table rows
-
-	// Sticky day header: if the window's top row continues a day whose real
-	// header line scrolled off above, synthesize a copy of it here so you
-	// can always tell which day you're looking at while scrolling — it
-	// switches to the next day's header once that day's own entries reach
-	// the top of the window, same as buildLines' real ones do. rowsBudget
-	// always reserves a row for this, so it never has to compete with the
-	// last entry row for space.
-	if len(visible) > 0 && visible[0].kind != timersLineHeader {
-		e := m.filtered[visible[0].entryIdx]
-		sticky := timersLine{kind: timersLineHeader, day: e.StartTime.Local()}
-		out = append(out, m.renderDayHeaderLine(sticky, contentW))
-	}
-
-	for _, l := range visible {
-		if l.kind == timersLineHeader {
-			out = append(out, m.renderDayHeaderLine(l, contentW))
-			continue
-		}
-
-		e := m.filtered[l.entryIdx]
-		sel := l.entryIdx == m.cursor
-
-		var base lipgloss.Style
-		switch {
-		case sel:
-			base = StyleTableRowSel
-		case e.IsRunning():
-			base = StyleTableRowRun
-		default:
-			base = StyleTableRow
-		}
-
-		// A "•" marks entries with notes — the only other place notes show
-		// is the detail pane below (for whichever row is selected) or the
-		// edit form, so without this a row's notes are easy to miss unless
-		// you happen to select that exact row. It's rendered as its own
-		// fixed-style cell (mirrors statusCell below) rather than folded
-		// into `task` under `base`: `base` goes Bold when a row is
-		// selected, and a bold vs regular glyph can render at a subtly
-		// different width in some terminal fonts — enough that the task
-		// text visibly shifted by a fraction of a column depending on
-		// whether its row was selected. A fixed, never-bold style keeps the
-		// marker's width identical either way.
-		noteMarker := " "
-		if e.Notes != "" {
-			noteMarker = "•"
-		}
-		// rowBg mirrors `base`'s own background (cBgAlt when selected, cBg
-		// otherwise) so the fixed-style cells below — which need a color of
-		// their own independent of `base` — still complete the selected
-		// row's tint instead of leaving a plain-cBg gap in it.
-		rowBg := cBg
-		if sel {
-			rowBg = cBgAlt
-		}
-		// noteCell is exactly 1 column — `base` already adds its own
-		// 1-column left pad via Padding(0,1), which supplies the gap
-		// before the task text, so no extra space is added here.
-		noteCell := lipgloss.NewStyle().Foreground(cAccent).Background(rowBg).Render(noteMarker)
-		task := truncate(e.Task, taskCol-4)
-		proj := ""
-		if e.Project != nil {
-			proj = truncate(e.Project.Client.Name+" › "+e.Project.Name, projectCol-3)
-		}
-		dur := model.FormatDuration(e.Duration())
-
-		var earned string
-		if e.Project == nil || e.Project.Client == nil || e.Project.Client.HourlyRate == 0 {
-			earned = "—"
-		} else {
-			earned = fmt.Sprintf("$%.2f", e.Earnings(e.Project.Client.HourlyRate))
-		}
-
-		// The status cell always renders its own fixed foreground (not
-		// `base`'s) so the PAID/INVOICED badge — and the muted "pending"
-		// text for everything else — keeps its own color regardless of row
-		// selection; only its background follows rowBg, to complete the
-		// selected row's tint.
-		statusCell := lipgloss.NewStyle().Background(rowBg).Width(tColStatus).Render(statusLabel(e, rowBg))
-
-		out = append(out, RowPrefix(sel)+
-			noteCell+
-			base.Width(taskCol-1).Render(task)+
-			base.Width(projectCol).Render(proj)+
-			base.Width(tColDuration).Align(lipgloss.Right).Render(dur)+
-			statusCell+
-			base.Width(tColEarned).Align(lipgloss.Right).Render(earned))
-	}
-
-	// Scrolled to the very bottom with the last day's header at the top of
-	// the window, no sticky header is synthesized but windowEnd still runs
-	// out of lines, leaving the window one row short of the budget. Pad it
-	// with blank rows so the table keeps the same height while scrolling.
-	// (A list that fits without scrolling just renders at its natural height.)
-	if len(lines) > budget {
-		blank := RowPrefix(false) + lipgloss.NewStyle().Background(cBg).Render(strings.Repeat(" ", contentW))
-		for rows := len(out) - chromeLines; rows < budget; rows++ {
-			out = append(out, blank)
-		}
-	}
-
-	out = append(out, m.renderFooterTotals(contentW)...)
-
-	tableStr := strings.Join(out, "\n")
-	detail := m.renderDetailPane()
-
-	body := header + "\n\n" + tableStr + "\n\n" + detail
-
-	if m.mode == timersModeConfirmDelete {
-		if e := m.selectedEntry(); e != nil {
-			body = centerOverlay(body, renderConfirmModal(fmt.Sprintf(`Delete "%s"?`, truncate(e.Task, 44))))
-		}
-	}
-
-	return body
-}
-
-// renderDayHeaderLine renders a day-group separator: just the friendly day
-// label, aligned to the same gutter+content width as the entry rows below
-// it. See the "Day grouping" comment above buildLines for why this doesn't
-// carry a per-day total any more.
-func (m TimersModel) renderDayHeaderLine(l timersLine, contentW int) string {
-	label := StylePrimary.Render(friendlyDay(l.day))
-	gap := contentW - lipgloss.Width(label)
-	if gap < 0 {
-		gap = 0
-	}
-	blank := lipgloss.NewStyle().Background(cBg).Render(strings.Repeat(" ", gap))
-	return RowPrefix(false) + label + blank
-}
-
-// renderFooterTotals renders the table's closing divider and a single grand
-// total row combining every currently filtered entry, regardless of how many
-// distinct days it spans — e.g. selecting "This Week" shows one combined
-// total here rather than a separate one under each day.
-func (m TimersModel) renderFooterTotals(contentW int) []string {
-	dur, earned := m.filteredTotals()
-	totals := StyleMuted.Render("Total  ") +
-		StyleSuccess.Render(model.FormatDuration(dur)) +
-		StyleMuted.Render("   ·   ") +
-		StyleSuccess.Render(fmt.Sprintf("$%.2f", earned))
-
-	gap := contentW - lipgloss.Width(totals)
-	if gap < 0 {
-		gap = 0
-	}
-	blank := lipgloss.NewStyle().Background(cBg).Render(strings.Repeat(" ", gap))
-
-	divW := tColGutter + contentW
-	divider := StyleTableDiv.Render(strings.Repeat("─", divW))
-
-	return []string{divider, RowPrefix(false) + blank + totals}
-}
-
-func (m TimersModel) viewEmptyState() string {
-	if len(m.entries) == 0 {
-		return StyleTitle.Render("No entries yet.") + "\n\n" +
-			StyleMuted.Render("Press n to start your first timer.") + "\n" +
-			StyleMuted.Render("Client and project can be created right from the form.")
-	}
-	return StyleTitle.Render("No entries for this range.") + "\n\n" +
-		StyleMuted.Render("Press t for today, a for all time, or f to pick a custom range.")
-}
-
-func (m TimersModel) renderDetail(e *model.Entry) string {
-	// date line
-	started := e.StartTime.Local().Format("Jan 2, 2006  3:04 PM")
-	dateLine := StyleMuted.Render("Started  ") + StyleTableRow.Render(started)
-	if e.EndTime != nil {
-		dateLine += StyleMuted.Render("  –  ") + StyleTableRow.Render(e.EndTime.Local().Format("3:04 PM"))
-	}
-
-	notesLine := StyleMuted.Render(noteDetailLabel) + formatNoteDetail(e.Notes, usableWidth(m.width))
-	statusLine := StyleMuted.Render("Status   ") + invoiceLabel(e)
-
-	return strings.Join([]string{dateLine, notesLine, statusLine}, "\n")
 }
 
 // ── Form view ─────────────────────────────────────────────────────────────────
@@ -1847,28 +1582,9 @@ func renderDropdown(items []dropdownItem, sel int) string {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// statusLabel renders the entry's billing status. PAID/INVOICED get a
-// colored badge; pending (the unflagged default — same term as invoiceLabel's
-// default case, in the detail pane below the table) gets plain muted text
-// rather than a badge, so the two flagged states still stand out and pending
-// rows don't read as if every entry needs attention.
-// statusLabel renders the entry's status cell. The PAID/INVOICED cases are
-// badges with their own fixed fill color, unaffected by row selection by
-// design (same as elsewhere); the plain "pending" text has no fill of its
-// own, so it takes bg explicitly to match the row's own background (cBgAlt
-// when selected, cBg otherwise — see statusCell's rowBg) instead of always
-// baking in cBg and leaving a mismatched patch behind the word when selected.
-func statusLabel(e *model.Entry, bg lipgloss.Color) string {
-	switch {
-	case e.Paid:
-		return renderBadge("PAID", cGreen)
-	case e.Invoiced:
-		return renderBadge("INVOICED", cAccent)
-	default:
-		return lipgloss.NewStyle().Foreground(cDim).Background(bg).Render("pending")
-	}
-}
-
+// invoiceLabel renders an entry's billing status for the Reports tab's
+// entry detail: PAID or INVOICED as a badge, otherwise "pending" and the
+// keys that change it.
 func invoiceLabel(e *model.Entry) string {
 	switch {
 	case e.Paid:
@@ -1878,13 +1594,6 @@ func invoiceLabel(e *model.Entry) string {
 	default:
 		return StyleMuted.Render("pending  ") + StyleHelp.Render("i invoice · p paid")
 	}
-}
-
-func billingStr(e *model.Entry) string {
-	if e.Project == nil || e.Project.Client == nil || e.Project.Client.HourlyRate == 0 {
-		return StyleMuted.Render("—")
-	}
-	return fmt.Sprintf("$%.2f", e.Earnings(e.Project.Client.HourlyRate))
 }
 
 var _ = time.Second

@@ -6,7 +6,7 @@ package ui
 // gets, in cells. Wider terminals pad both sides.
 const MaxContentWidth = 150
 
-// ChromeRows (tui-chrome-rows). TUI: rows taken by the top bar, hotkey bar
-// and footer (3 each, measured from their real output). Content gets the
-// rest.
-const ChromeRows = 9
+// ChromeRows (tui-chrome-rows). TUI: rows taken by the chrome: the tab bar
+// and its rule at the top, and a rule and the hotkey and status line at the
+// bottom (measured from their real output). Content gets the rest.
+const ChromeRows = 4
