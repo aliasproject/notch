@@ -400,7 +400,8 @@ func runEntries(args []string) {
 // --start logs time after the fact: alone, it starts a timer that began
 // then, and the running timer stops at that time (so none is counted
 // twice; a start before the running timer's is refused); with --end, it
-// records a finished entry and leaves any running timer alone. Both take edit's formats and rules: neither in the
+// records a finished entry and leaves any running timer alone. Both
+// take edit's formats and rules: neither in the
 // future, the end not before the start. They're checked before anything
 // is written, so a bad time creates no client or project either.
 //
