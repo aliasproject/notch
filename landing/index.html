@@ -8,30 +8,15 @@
 
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@0,400;0,500;0,600;1,400;1,500;1,600&family=JetBrains+Mono:wght@400;500;600;700&display=swap">
 
+<link rel="stylesheet" href="tokens.css">
+<script src="tokens.js"></script>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
   tailwind.config = {
     theme: {
       extend: {
-        colors: {
-          primary: '#91B0DE',
-          accent: '#9DC6E9',
-          success: '#99C2ED',
-          warning: '#A4CBF7',
-          danger: '#C79EA9',
-          ink: '#C2D9E9',
-          dim: '#B7D2E5',
-          subtle: '#899EAC',
-          bg: '#0D171F',
-          bgalt: '#252E35',
-          line: '#5F6468',
-          highlight: '#AFCFFF',
-        },
-        fontFamily: {
-          sans: ['-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Helvetica', 'Arial', 'sans-serif'],
-          serif: ['Newsreader', 'Georgia', '"Times New Roman"', 'serif'],
-          mono: ['"JetBrains Mono"', 'ui-monospace', '"Fira Code"', 'Menlo', 'Consolas', 'monospace'],
-        },
+        colors: window.notchTokens.tailwind,
+        fontFamily: window.notchTokens.fontFamily,
       },
     },
   };
@@ -43,22 +28,22 @@
 <body class="bg-bg text-ink font-sans antialiased" x-data="site()" x-cloak @keydown.window="handleKey($event)">
 
   <!-- Top accent bar -->
-  <div class="h-1 w-full" style="background:linear-gradient(90deg, #91B0DE, #AFCFFF, #99C2ED);"></div>
+  <div class="h-1 w-full" style="background:linear-gradient(90deg, var(--color-primary), var(--color-highlight), var(--color-success));"></div>
 
   <div class="lg:flex lg:items-start">
 
     <!-- Sidebar -->
-    <aside class="w-full lg:w-64 lg:flex-none lg:sticky lg:top-0 lg:h-screen overflow-y-auto border-b lg:border-b-0 lg:border-r border-line/30 px-7 py-8 lg:py-9">
+    <aside class="w-full lg:w-64 lg:flex-none lg:sticky lg:top-0 lg:h-screen overflow-y-auto border-b lg:border-b-0 lg:border-r border-line/[var(--alpha-line-soft)] px-7 py-8 lg:py-9">
       <div class="flex items-center gap-2">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#AFCFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/></svg>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--color-highlight)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/></svg>
         <span class="font-serif text-[19px] font-semibold text-ink">notch</span>
       </div>
       <div class="mt-1.5 font-mono text-[11px] text-subtle">terminal time tracking</div>
       <div class="mt-3.5 flex flex-wrap items-center gap-1.5">
-        <div class="font-mono text-[10.5px] tracking-wide text-subtle border border-line/30 rounded-full px-2.5 py-1">MIT &middot; GO 1.26+</div>
+        <div class="font-mono text-[10.5px] tracking-wide text-subtle border border-line/[var(--alpha-line-soft)] rounded-full px-2.5 py-1">MIT &middot; GO 1.26+</div>
         <a href="https://github.com/aliasproject/notch/releases" target="_blank" rel="noopener"
            x-show="version" x-cloak
-           class="inline-flex items-center gap-1.5 font-mono text-[10.5px] tracking-wide text-subtle border border-line/30 hover:border-subtle rounded-full px-2.5 py-1 transition-colors">
+           class="inline-flex items-center gap-1.5 font-mono text-[10.5px] tracking-wide text-subtle border border-line/[var(--alpha-line-soft)] hover:border-subtle rounded-full px-2.5 py-1 transition-colors">
           <span class="w-1.5 h-1.5 rounded-full bg-warning"></span>
           <span x-text="version"></span>
           <span class="text-line">&middot;</span>
@@ -97,7 +82,7 @@
 
       <a href="https://github.com/aliasproject/notch" target="_blank" rel="noopener"
          @click="flash('GitHub','G')"
-         class="mt-6 flex items-center justify-center gap-2.5 w-full border border-line/30 hover:border-subtle rounded-lg px-4 py-2.5 text-sm font-semibold text-ink hover:text-white transition-colors">
+         class="mt-6 flex items-center justify-center gap-2.5 w-full border border-line/[var(--alpha-line-soft)] hover:border-subtle rounded-lg px-4 py-2.5 text-sm font-semibold text-ink hover:text-white transition-colors">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.73.5.98 5.24.98 11.52c0 5.02 3.26 9.28 7.78 10.78.57.1.78-.25.78-.55 0-.27-.01-1.16-.02-2.11-3.16.69-3.83-1.34-3.83-1.34-.52-1.31-1.26-1.66-1.26-1.66-1.03-.7.08-.69.08-.69 1.14.08 1.74 1.17 1.74 1.17 1.01 1.73 2.65 1.23 3.3.94.1-.73.4-1.23.72-1.51-2.52-.29-5.17-1.26-5.17-5.6 0-1.24.44-2.25 1.17-3.04-.12-.29-.51-1.45.11-3.02 0 0 .96-.31 3.14 1.16a10.9 10.9 0 0 1 5.72 0c2.18-1.47 3.14-1.16 3.14-1.16.62 1.57.23 2.73.11 3.02.73.79 1.17 1.8 1.17 3.04 0 4.35-2.66 5.31-5.19 5.59.41.35.77 1.04.77 2.11 0 1.52-.01 2.75-.01 3.12 0 .3.2.66.79.55 4.52-1.51 7.77-5.76 7.77-10.78C23.02 5.24 18.27.5 12 .5z"/></svg>
         View on GitHub <span class="kbd">G</span>
       </a>
@@ -110,7 +95,7 @@
       <section id="top" class="px-7 lg:px-16 pt-16 lg:pt-20 pb-16">
         <div class="eyebrow">Terminal time tracking</div>
         <h1 class="mt-4 font-serif font-medium leading-[1.12] tracking-tight text-[38px] sm:text-[46px] lg:text-[54px] max-w-[680px]">
-          A fast, beautiful terminal UI <span class="italic" style="color:#AFCFFF;">for tracking time.</span>
+          A fast, beautiful terminal UI <span class="italic text-highlight">for tracking time.</span>
         </h1>
         <p class="mt-5 text-base lg:text-[17px] leading-relaxed text-dim max-w-[560px]">
           Track time entries, manage clients and projects, set billing rates, mark work as invoiced and paid, and generate income reports &mdash; all without leaving your terminal.
@@ -118,7 +103,7 @@
         <div class="mt-8 flex items-center gap-4 flex-wrap">
           <div class="code-block px-5 py-3.5" style="overflow-x:auto;"><span class="text-subtle">$</span> curl -fsSL https://raw.githubusercontent.com/aliasproject/notch/main/install.sh | sh</div>
           <a href="#features" @click.prevent="jump('features')"
-             class="inline-flex items-center gap-2.5 border border-line/30 hover:border-subtle rounded-lg px-4 py-2.5 text-sm font-semibold text-ink hover:text-white transition-colors">
+             class="inline-flex items-center gap-2.5 border border-line/[var(--alpha-line-soft)] hover:border-subtle rounded-lg px-4 py-2.5 text-sm font-semibold text-ink hover:text-white transition-colors">
             See features <span class="kbd">F</span>
           </a>
         </div>
@@ -130,41 +115,41 @@
 
       <!-- Hero visual: terminal mockup -->
       <section class="px-7 lg:px-16 pb-20">
-        <div class="bg-bgalt border border-line/30 rounded-2xl overflow-hidden shadow-[0_50px_90px_-45px_rgba(0,0,0,0.7)]">
-          <div class="flex items-center gap-2 px-4 py-3 border-b border-line/30">
+        <div class="bg-bgalt border border-line/[var(--alpha-line-soft)] rounded-2xl overflow-hidden [box-shadow:var(--shadow-hero)]">
+          <div class="flex items-center gap-2 px-4 py-3 border-b border-line/[var(--alpha-line-soft)]">
             <span class="w-2.5 h-2.5 rounded-full bg-danger"></span>
             <span class="w-2.5 h-2.5 rounded-full bg-warning"></span>
             <span class="w-2.5 h-2.5 rounded-full bg-success"></span>
           </div>
           <div class="flex items-center px-5 py-3 font-mono text-[13px]">
-            <div class="flex items-center gap-1.5 font-bold whitespace-nowrap" style="color:#AFCFFF;">
+            <div class="flex items-center gap-1.5 font-bold whitespace-nowrap text-highlight">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/></svg>
               notch
             </div>
             <div class="flex-1 flex items-center justify-center gap-3.5 overflow-x-auto text-subtle">
               <span class="text-ink font-semibold">Timers</span>
-              <span class="w-px h-3.5 bg-line/50"></span>
+              <span class="w-px h-3.5 bg-line/[var(--alpha-line-divider)]"></span>
               <span>Projects</span>
-              <span class="w-px h-3.5 bg-line/50"></span>
+              <span class="w-px h-3.5 bg-line/[var(--alpha-line-divider)]"></span>
               <span>Clients</span>
-              <span class="w-px h-3.5 bg-line/50"></span>
+              <span class="w-px h-3.5 bg-line/[var(--alpha-line-divider)]"></span>
               <span>Reports</span>
             </div>
             <div class="w-20 hidden md:block"></div>
           </div>
-          <div class="bg-[#111D26] px-4 sm:px-6 py-5 overflow-x-auto">
+          <div class="bg-surface px-4 sm:px-6 py-5 overflow-x-auto">
             <table class="w-full border-collapse font-mono text-[12.5px] min-w-[520px]">
               <tr>
-                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/30">Task</th>
-                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/30">Project</th>
-                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/30">Duration</th>
-                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/30">Status</th>
+                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/[var(--alpha-line-soft)]">Task</th>
+                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/[var(--alpha-line-soft)]">Project</th>
+                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/[var(--alpha-line-soft)]">Duration</th>
+                <th class="text-left text-subtle font-semibold px-2 pb-2.5 border-b border-line/[var(--alpha-line-soft)]">Status</th>
               </tr>
               <tr>
-                <td class="px-2 py-2 font-bold" style="color:#AFCFFF;">
+                <td class="px-2 py-2 font-bold text-highlight">
                   <span class="inline-flex items-center gap-2"><svg width="7" height="7" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" fill="currentColor"/></svg>Build feature</span>
                 </td>
-                <td class="px-2 py-2 font-bold" style="color:#AFCFFF;">Acme Co &rsaquo; Website</td>
+                <td class="px-2 py-2 font-bold text-highlight">Acme Co &rsaquo; Website</td>
                 <td class="px-2 py-2 text-success font-bold">1:23:45</td>
                 <td class="px-2 py-2"></td>
               </tr>
@@ -182,8 +167,8 @@
               </tr>
             </table>
           </div>
-          <div class="bg-bgalt px-5 py-1.5 font-mono text-[10.5px] text-dim/70 overflow-x-auto whitespace-nowrap">&uarr;/k up &nbsp; &darr;/j down &nbsp; n new &nbsp; e edit &nbsp; d delete &nbsp; space start/stop</div>
-          <div class="bg-bgalt border-t border-line/30 flex items-center gap-3 px-5 py-2.5">
+          <div class="bg-bgalt px-5 py-1.5 font-mono text-[10.5px] text-dim/[var(--alpha-hint-fade)] overflow-x-auto whitespace-nowrap">&uarr;/k up &nbsp; &darr;/j down &nbsp; n new &nbsp; e edit &nbsp; d delete &nbsp; space start/stop</div>
+          <div class="bg-bgalt border-t border-line/[var(--alpha-line-soft)] flex items-center gap-3 px-5 py-2.5">
             <span class="bg-success text-bg font-bold rounded px-3 py-1 text-xs font-mono whitespace-nowrap inline-flex items-center gap-1.5">
               <svg width="7" height="7" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" fill="currentColor"/></svg> 1:23:45
             </span>
@@ -194,13 +179,13 @@
       </section>
 
       <!-- Features -->
-      <section id="features" class="px-7 lg:px-16 pt-16 pb-16 border-t border-line/30">
+      <section id="features" class="px-7 lg:px-16 pt-16 pb-16 border-t border-line/[var(--alpha-line-soft)]">
         <div class="eyebrow">Features</div>
         <h2 class="mt-3.5 font-serif font-medium text-[28px] lg:text-[32px] tracking-tight max-w-[560px]">Everything a freelancer or consultant needs to bill for their time.</h2>
 
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 mt-10">
           <template x-for="f in features" :key="f.title">
-            <div class="bg-[#111D26] border border-line/30 rounded-xl p-6 flex flex-col gap-3.5">
+            <div class="bg-surface border border-line/[var(--alpha-line-soft)] rounded-xl p-6 flex flex-col gap-3.5">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" :stroke="f.color" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" x-html="f.icon"></svg>
               <div class="text-[15.5px] font-semibold text-ink" x-text="f.title"></div>
               <div class="text-[13.5px] leading-relaxed text-subtle" x-text="f.desc"></div>
@@ -210,7 +195,7 @@
       </section>
 
       <!-- Status bar integration -->
-      <section id="status-bar" class="px-7 lg:px-16 pt-16 pb-16 border-t border-line/30">
+      <section id="status-bar" class="px-7 lg:px-16 pt-16 pb-16 border-t border-line/[var(--alpha-line-soft)]">
         <div class="eyebrow">Status bar integration</div>
         <h2 class="mt-3.5 font-serif font-medium text-[26px] lg:text-[30px] tracking-tight max-w-[520px]">Your running timer, in your shell bar.</h2>
         <p class="mt-3.5 text-[15px] leading-relaxed text-subtle max-w-[560px]">
@@ -218,8 +203,8 @@
         </p>
         <div class="flex gap-6 flex-wrap items-stretch mt-9">
           <div class="flex-1 min-w-[280px] flex flex-col gap-3.5">
-            <div class="bg-[#111D26] border border-line/30 rounded-lg px-3.5 py-2.5 flex justify-end">
-              <span class="bg-bgalt border border-line/30 rounded-md px-3 py-1.5 font-mono text-[12px] text-success font-bold inline-flex items-center gap-2">
+            <div class="bg-surface border border-line/[var(--alpha-line-soft)] rounded-lg px-3.5 py-2.5 flex justify-end">
+              <span class="bg-bgalt border border-line/[var(--alpha-line-soft)] rounded-md px-3 py-1.5 font-mono text-[12px] text-success font-bold inline-flex items-center gap-2">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/></svg>
                 Build feature &middot; 1:23:45
               </span>
@@ -227,8 +212,8 @@
             <div class="code-block">
               <div class="code-label">shell</div>
               <div class="code-body">
-                <div class="code-line"><span class="ln">1</span><span class="lc"><span style="color:#9DC6E9;">notch status</span>         <span class="text-subtle"># plain text &mdash; for shell bars</span></span></div>
-                <div class="code-line"><span class="ln">2</span><span class="lc"><span style="color:#9DC6E9;">notch status -json</span>   <span class="text-subtle"># JSON &mdash; for waybar</span></span></div>
+                <div class="code-line"><span class="ln">1</span><span class="lc"><span class="text-accent">notch status</span>         <span class="text-subtle"># plain text &mdash; for shell bars</span></span></div>
+                <div class="code-line"><span class="ln">2</span><span class="lc"><span class="text-accent">notch status -json</span>   <span class="text-subtle"># JSON &mdash; for waybar</span></span></div>
               </div>
             </div>
           </div>
@@ -248,7 +233,7 @@
       </section>
 
       <!-- Theming -->
-      <section id="theming" class="px-7 lg:px-16 pt-16 pb-16 border-t border-line/30">
+      <section id="theming" class="px-7 lg:px-16 pt-16 pb-16 border-t border-line/[var(--alpha-line-soft)]">
         <div class="eyebrow">Theming</div>
         <h2 class="mt-3.5 font-serif font-medium text-[26px] lg:text-[30px] tracking-tight max-w-[520px]">Matches your terminal, not the other way around.</h2>
         <p class="mt-3.5 text-[15px] leading-relaxed text-subtle max-w-[560px]">
@@ -258,18 +243,20 @@
           <div class="flex-1 min-w-[280px] code-block">
             <div class="code-label">~/.config/notch/theme.conf</div>
             <div class="code-body">
-              <div class="code-line"><span class="ln">1</span><span class="lc">primary   <span class="text-subtle">=</span> <span style="color:#91B0DE;">#91B0DE</span></span></div>
-              <div class="code-line"><span class="ln">2</span><span class="lc">accent    <span class="text-subtle">=</span> <span style="color:#9DC6E9;">#9DC6E9</span></span></div>
-              <div class="code-line"><span class="ln">3</span><span class="lc">success   <span class="text-subtle">=</span> <span style="color:#99C2ED;">#99C2ED</span></span></div>
-              <div class="code-line"><span class="ln">4</span><span class="lc">warning   <span class="text-subtle">=</span> <span style="color:#A4CBF7;">#A4CBF7</span></span></div>
-              <div class="code-line"><span class="ln">5</span><span class="lc">danger    <span class="text-subtle">=</span> <span style="color:#C79EA9;">#C79EA9</span></span></div>
-              <div class="code-line"><span class="ln">6</span><span class="lc">bg        <span class="text-subtle">=</span> <span style="color:#AFCFFF;">#0D171F</span></span></div>
+              <!-- design/build:theme-sample (generated from design/tokens.json; do not edit) -->
+              <div class="code-line"><span class="ln">1</span><span class="lc">primary   <span class="text-subtle">=</span> <span class="text-primary">#91B0DE</span></span></div>
+              <div class="code-line"><span class="ln">2</span><span class="lc">accent    <span class="text-subtle">=</span> <span class="text-accent">#9DC6E9</span></span></div>
+              <div class="code-line"><span class="ln">3</span><span class="lc">success   <span class="text-subtle">=</span> <span class="text-success">#99C2ED</span></span></div>
+              <div class="code-line"><span class="ln">4</span><span class="lc">warning   <span class="text-subtle">=</span> <span class="text-warning">#A4CBF7</span></span></div>
+              <div class="code-line"><span class="ln">5</span><span class="lc">danger    <span class="text-subtle">=</span> <span class="text-danger">#C79EA9</span></span></div>
+              <div class="code-line"><span class="ln">6</span><span class="lc">bg        <span class="text-subtle">=</span> <span class="text-highlight">#0D171F</span></span></div>
+              <!-- /design/build:theme-sample -->
             </div>
           </div>
           <div class="flex-1 min-w-[280px]">
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <template x-for="c in palette" :key="c.name">
-                <div class="border border-line/30 rounded-lg overflow-hidden bg-[#111D26]">
+                <div class="border border-line/[var(--alpha-line-soft)] rounded-lg overflow-hidden bg-surface">
                   <div class="h-9" :style="{ background: c.hex }"></div>
                   <div class="px-2.5 py-2">
                     <div class="text-[10.5px] font-bold text-ink" x-text="c.name"></div>
@@ -283,15 +270,15 @@
       </section>
 
       <!-- Geometric accent band -->
-      <section class="px-7 lg:px-16 py-10 border-t border-line/30">
-        <div class="relative rounded-xl overflow-hidden bg-[#111D26] p-5">
+      <section class="px-7 lg:px-16 py-10 border-t border-line/[var(--alpha-line-soft)]">
+        <div class="relative rounded-xl overflow-hidden bg-surface p-5">
           <div class="grid grid-cols-[repeat(20,minmax(0,1fr))] sm:grid-cols-[repeat(30,minmax(0,1fr))] lg:grid-cols-[repeat(40,minmax(0,1fr))] gap-1">
             <template x-for="(c, i) in bandCells" :key="i">
               <div class="w-full aspect-square rounded-[1px]" :style="{ background: c }"></div>
             </template>
           </div>
-          <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-bg border border-line/30 flex items-center justify-center" style="box-shadow:0 0 0 8px #111D26;">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#AFCFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/></svg>
+          <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-bg border border-line/[var(--alpha-line-soft)] flex items-center justify-center" style="box-shadow:0 0 0 8px var(--color-surface);">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--color-highlight)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/></svg>
           </div>
         </div>
       </section>
@@ -314,29 +301,29 @@
 
   <!-- Hotkey flash -->
   <div x-show="hotkey" x-transition.opacity x-cloak
-       class="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 bg-bgalt border border-line/40 rounded-lg pl-2.5 pr-4 py-2 shadow-xl font-mono text-xs">
+       class="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 bg-bgalt border border-line/[var(--alpha-line-strong)] rounded-lg pl-2.5 pr-4 py-2 shadow-xl font-mono text-xs">
     <span class="kbd" x-text="hotkey && hotkey.key"></span>
     <span class="text-subtle">&rarr;</span>
     <span class="text-ink font-semibold" x-text="hotkey && hotkey.label"></span>
   </div>
 
 <style>
-  .eyebrow{ font-family:"JetBrains Mono",ui-monospace,monospace; font-size:12px; letter-spacing:0.14em; text-transform:uppercase; font-weight:600; color:#9DC6E9; }
+  .eyebrow{ font-family:var(--font-mono); font-size:12px; letter-spacing:0.14em; text-transform:uppercase; font-weight:600; color:var(--color-accent); }
   .kbd{
     display:inline-flex; align-items:center; justify-content:center;
-    min-width:20px; height:20px; padding:0 5px; border-radius:5px;
-    border:1px solid rgba(95,100,104,0.4); background:rgba(255,255,255,0.03);
-    font-family:"JetBrains Mono",ui-monospace,monospace; font-size:11px; font-weight:600; color:#899EAC;
+    min-width:20px; height:20px; padding:0 5px; border-radius:var(--radius-kbd);
+    border:1px solid color-mix(in srgb, var(--color-border) var(--alpha-line-strong), transparent); background:var(--color-kbd-fill);
+    font-family:var(--font-mono); font-size:11px; font-weight:600; color:var(--color-subtle);
     line-height:1;
   }
-  .sidebar-h{ font-family:"JetBrains Mono",ui-monospace,monospace; font-size:10.5px; letter-spacing:0.1em; text-transform:uppercase; color:#899EAC; font-weight:600; margin:20px 0 8px 0; }
-  .kb-row{ display:flex; align-items:center; gap:10px; padding:3.5px 0; font-size:12.5px; color:#899EAC; font-family:"JetBrains Mono",ui-monospace,monospace; }
-  .kb-row b{ color:#B7D2E5; font-weight:500; }
-  .code-block{ background:#0A1319; border:1px solid rgba(95,100,104,0.3); border-radius:10px; font-family:"JetBrains Mono",ui-monospace,monospace; font-size:12.5px; line-height:1.5; overflow:hidden; }
-  .code-label{ padding:6px 14px; border-bottom:1px solid rgba(95,100,104,0.25); font-size:10.5px; letter-spacing:0.02em; color:#899EAC; white-space:normal; }
+  .sidebar-h{ font-family:var(--font-mono); font-size:10.5px; letter-spacing:0.1em; text-transform:uppercase; color:var(--color-subtle); font-weight:600; margin:20px 0 8px 0; }
+  .kb-row{ display:flex; align-items:center; gap:10px; padding:3.5px 0; font-size:12.5px; color:var(--color-subtle); font-family:var(--font-mono); }
+  .kb-row b{ color:var(--color-dim); font-weight:500; }
+  .code-block{ background:var(--color-code-bg); border:1px solid color-mix(in srgb, var(--color-border) var(--alpha-line-soft), transparent); border-radius:var(--radius-code); font-family:var(--font-mono); font-size:12.5px; line-height:1.5; overflow:hidden; }
+  .code-label{ padding:6px 14px; border-bottom:1px solid color-mix(in srgb, var(--color-border) var(--alpha-line-soft), transparent); font-size:10.5px; letter-spacing:0.02em; color:var(--color-subtle); white-space:normal; }
   .code-body{ padding:8px 0; overflow-x:auto; white-space:normal; }
   .code-line{ display:flex; white-space:normal; }
-  .code-line .ln{ flex:0 0 auto; width:1.75rem; margin-right:14px; padding-right:12px; border-right:1px solid rgba(95,100,104,0.2); text-align:right; color:rgba(137,158,172,0.4); user-select:none; white-space:normal; }
+  .code-line .ln{ flex:0 0 auto; width:1.75rem; margin-right:14px; padding-right:12px; border-right:1px solid color-mix(in srgb, var(--color-border) var(--alpha-line-faint), transparent); text-align:right; color:color-mix(in srgb, var(--color-subtle) var(--alpha-line-strong), transparent); user-select:none; white-space:normal; }
   .code-line .lc{ padding-right:20px; white-space:pre; }
 </style>
 
@@ -373,27 +360,23 @@
         }
       },
       features: [
-        { title: "Timer tracking", desc: "Start and stop timers per task; the live elapsed time shows right in the bottom status bar.", color: "#91B0DE", icon: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/>' },
-        { title: "Clients & Projects", desc: "Full CRUD on both — clients get their own tab, with project management right next door.", color: "#9DC6E9", icon: '<rect x="3" y="8" width="18" height="11" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 13h18"/>' },
-        { title: "Billing rates", desc: "Set an hourly rate per client. Earnings calculate automatically as time is logged.", color: "#99C2ED", icon: '<path d="M20 12l-8 8-9-9V3h8l9 9z"/><circle cx="7.5" cy="7.5" r="1.1" fill="currentColor" stroke="none"/>' },
-        { title: "Invoicing & payments", desc: "Mark entries as invoiced and/or paid as work moves through your pipeline.", color: "#A4CBF7", icon: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9"/>' },
-        { title: "Reports", desc: "Aggregated hours, earnings, and invoice status by project or client, with quick date presets.", color: "#AFCFFF", icon: '<path d="M4 20V13M10 20V7M16 20v-4M3 20h18"/>' },
-        { title: "Pure Go, single binary", desc: "No CGo, no C compiler. One file, zero runtime dependencies, cross-compiles trivially.", color: "#C79EA9", icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>' },
+        { title: "Timer tracking", desc: "Start and stop timers per task; the live elapsed time shows right in the bottom status bar.", color: window.notchTokens.tailwind.primary, icon: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/><path d="M9 2h6"/><path d="M12 2v3"/>' },
+        { title: "Clients & Projects", desc: "Full CRUD on both — clients get their own tab, with project management right next door.", color: window.notchTokens.tailwind.accent, icon: '<rect x="3" y="8" width="18" height="11" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 13h18"/>' },
+        { title: "Billing rates", desc: "Set an hourly rate per client. Earnings calculate automatically as time is logged.", color: window.notchTokens.tailwind.success, icon: '<path d="M20 12l-8 8-9-9V3h8l9 9z"/><circle cx="7.5" cy="7.5" r="1.1" fill="currentColor" stroke="none"/>' },
+        { title: "Invoicing & payments", desc: "Mark entries as invoiced and/or paid as work moves through your pipeline.", color: window.notchTokens.tailwind.warning, icon: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9"/>' },
+        { title: "Reports", desc: "Aggregated hours, earnings, and invoice status by project or client, with quick date presets.", color: window.notchTokens.tailwind.highlight, icon: '<path d="M4 20V13M10 20V7M16 20v-4M3 20h18"/>' },
+        { title: "Pure Go, single binary", desc: "No CGo, no C compiler. One file, zero runtime dependencies, cross-compiles trivially.", color: window.notchTokens.tailwind.danger, icon: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>' },
       ],
-      palette: [
-        { name: "Primary", hex: "#91B0DE" }, { name: "Accent", hex: "#9DC6E9" },
-        { name: "Success", hex: "#99C2ED" }, { name: "Warning", hex: "#A4CBF7" },
-        { name: "Danger", hex: "#C79EA9" }, { name: "Highlight", hex: "#AFCFFF" },
-        { name: "Text", hex: "#C2D9E9" }, { name: "Dim", hex: "#B7D2E5" },
-        { name: "Subtle", hex: "#899EAC" }, { name: "Bg", hex: "#0D171F" },
-        { name: "Bg Alt", hex: "#252E35" }, { name: "Border", hex: "#5F6468" },
-      ],
+      palette: window.notchTokens.palette,
       bandCells: (() => {
-        const c = ["#91B0DE", "#9DC6E9", "#99C2ED", "#A4CBF7", "#C79EA9", "#AFCFFF", "rgba(95,100,104,0.2)"];
+        const t = window.notchTokens.tailwind;
+        const filler = "color-mix(in srgb, var(--color-border) var(--alpha-line-faint), transparent)";
+        const c = [t.primary, t.accent, t.success, t.warning, t.danger, t.highlight, filler];
         const out = [];
         for (let i = 0; i < 120; i++) {
           const color = c[(i * 7 + Math.floor(i / 5)) % c.length];
-          out.push(color === "rgba(95,100,104,0.2)" ? color : color + "40");
+          // Accents at 25% (hex alpha 40); the filler already carries its own.
+          out.push(color === filler ? color : color + "40");
         }
         return out;
       })(),

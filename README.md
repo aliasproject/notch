@@ -129,6 +129,7 @@ Either way, a config file overrides any color, and it always wins.
 
 Create `theme.conf` in your config directory — `$XDG_CONFIG_HOME/notch/theme.conf`, or `~/.config/notch/theme.conf` if `XDG_CONFIG_HOME` isn't set:
 
+<!-- design/build:theme-conf (generated from design/tokens.json; do not edit) -->
 ```
 # theme.conf — any line omitted keeps the built-in default
 primary   = #91B0DE
@@ -144,10 +145,23 @@ bg_alt    = #252E35
 border    = #5F6468
 highlight = #AFCFFF
 ```
+<!-- /design/build:theme-conf -->
 
 - Colors must be 6-digit hex (`#RRGGBB`). Unknown keys and invalid values are ignored; anything you don't set comes from the desktop theme, or the default shown above.
 - Lines starting with `#` are comments; blank lines are ignored.
 - Changes are picked up automatically while Notch is running — no restart needed. Deleting the file reverts to the desktop theme, or the built-in default without one.
+
+### Design tokens
+
+Notch's built-in colours, layout sizes and glyphs live in one file, `design/tokens.json`. Each token has a name, a value and a usage note, in lists by family (`color`, `spacing`, `glyph` and so on). No colour is hard-coded anywhere else, and CI checks that. The status glyphs (○ ◐ ● ▶) are set for the TUI redesign and aren't drawn yet. To change a token, edit the file and regenerate:
+
+```
+go run ./design/build
+```
+
+That rewrites the generated files (marked as generated; never edit them by hand): `internal/theme/tokens_gen.go`, `internal/ui/layout_gen.go`, `landing/tokens.js`, `landing/tokens.css`, and the `theme.conf` samples in this README and on the landing page.
+
+`go run ./design/build -check`, which CI runs, fails if a generated file is out of date, if a text and background pair listed under `contrast` in the token file misses WCAG 2.2 AA (4.5:1 for text, 3:1 for borders), or if a colour is hard-coded in the Go code or the landing page's own files.
 
 ---
 
@@ -282,18 +296,26 @@ Summary cards at the bottom show totals for the selected period:
 ```
 notch/
 ├── main.go                    # Entrypoint, DB init, program launch, `status` subcommand
+├── design/
+│   ├── tokens.json            # Design tokens: the only source for colours, sizes, glyphs
+│   └── build/                 # `go run ./design/build` writes the generated files below
+├── landing/
+│   ├── index.html             # Landing page (GitHub Pages)
+│   └── tokens.js, tokens.css  # Generated from design/tokens.json
 └── internal/
     ├── model/
     │   └── model.go           # Domain types: Client, Project, Entry, ReportRow
     ├── db/
     │   └── db.go              # SQLite persistence (modernc.org/sqlite, pure Go)
     ├── theme/
-    │   └── theme.go           # Color palette, theme.conf loading, live reload
+    │   ├── theme.go           # Palette type, desktop theme and theme.conf loading, live reload
+    │   └── tokens_gen.go      # Generated: the built-in palette, glyphs and gutter
     ├── status/
     │   └── status.go          # `notch status` output formatting (text/JSON)
     └── ui/
         ├── app.go             # Root Bubble Tea model, tab router, header/footer
-        ├── styles.go          # Layout constants (content width, chrome rows)
+        ├── styles.go          # Layout helpers (content width and padding)
+        ├── layout_gen.go      # Generated: layout constants (max width, chrome rows)
         └── views/
             ├── common.go      # Shared types, messages, styles, key maps, helpers
             ├── timers.go      # Timers tab — list, start/stop, edit, invoice/pay

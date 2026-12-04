@@ -527,7 +527,7 @@ func (m AppModel) renderFooter() string {
 	// the dot lands in the exact same spot either way.
 	var left string
 	if m.running == nil {
-		left = barBg.Render("  ") + barBg.Foreground(appColorSubtle).Render("●") +
+		left = barBg.Render("  ") + barBg.Foreground(appColorSubtle).Render(theme.GlyphLive) +
 			barBg.Render("  ") + barBg.Foreground(appColorDim).Render("idle")
 	} else {
 		r := m.running
@@ -536,7 +536,7 @@ func (m AppModel) renderFooter() string {
 			Foreground(appColorBg).
 			Bold(true).
 			Padding(0, 2).
-			Render("●  " + model.FormatDuration(r.Duration()))
+			Render(theme.GlyphLive + "  " + model.FormatDuration(r.Duration()))
 		pillW := lipgloss.Width(pill)
 
 		leftBudget := inner - rightBudget - 2

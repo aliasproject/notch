@@ -7,6 +7,7 @@ import (
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/theme"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -262,7 +263,7 @@ func (m ClientsModel) View() string {
 // listColWidths returns the NAME and HOURLY RATE column widths so the list
 // spans the full available content width.
 func (m ClientsModel) listColWidths() (nameCol, rateCol int) {
-	avail := usableWidth(m.width) - 2
+	avail := usableWidth(m.width) - theme.Gutter
 	rateCol = 18
 	nameCol = avail - rateCol
 	if nameCol < 24 {
