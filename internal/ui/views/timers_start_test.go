@@ -93,7 +93,7 @@ func TestStart_FormSelectsNewEntry(t *testing.T) {
 	m.form.inputs[fieldTask].SetValue("from the form")
 	m.form.inputs[fieldClient].SetValue("Acme")
 	m.form.inputs[fieldProject].SetValue("Web")
-	m, cmd := m.submitForm()
+	m, cmd := m.submitForm(time.Now())
 	m = feed(m, cmd)
 	if e := m.selectedEntry(); e == nil || !e.IsRunning() || e.Task != "from the form" {
 		t.Errorf("after starting from the form, the cursor is on %+v, want the new running entry", e)

@@ -10,7 +10,6 @@ import (
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
-	"github.com/aliasproject/notch/internal/theme"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -276,70 +275,6 @@ func TestUpdateList_DeleteRequiresNonEmptyList(t *testing.T) {
 	}
 }
 
-// ── Delete-confirm flow (regression coverage for the y/enter/close-after-delete fix) ──
-
-func TestUpdateConfirm_YKeyDeletes(t *testing.T) {
-	c := mkClient(1, "Acme", 100)
-	p := mkProject(1, "Website", c)
-	e := mkEntry(1, p, "a", time.Now(), 30)
-	m := TimersModel{mode: timersModeConfirmDelete, entries: []*model.Entry{e}}
-	m.recomputeFiltered()
-
-	got, cmd := m.updateConfirm(runeKey('y'))
-	if got.mode != timersModeList {
-		t.Errorf("mode after 'y' = %v, want timersModeList (confirmation should close immediately)", got.mode)
-	}
-	if cmd == nil {
-		t.Error("want a non-nil delete cmd after pressing 'y'")
-	}
-}
-
-// Enter deliberately does NOT confirm a delete — only "y"/"Y" does, since a
-// destructive action shouldn't fire from a reflexive Enter press (see
-// updateConfirm in timers.go). This matches clients.go/projects.go.
-func TestUpdateConfirm_EnterKeyDoesNotDelete(t *testing.T) {
-	c := mkClient(1, "Acme", 100)
-	p := mkProject(1, "Website", c)
-	e := mkEntry(1, p, "a", time.Now(), 30)
-	m := TimersModel{mode: timersModeConfirmDelete, entries: []*model.Entry{e}}
-	m.recomputeFiltered()
-
-	got, cmd := m.updateConfirm(tea.KeyMsg{Type: tea.KeyEnter})
-	if got.mode != timersModeConfirmDelete {
-		t.Errorf("mode after enter = %v, want to stay timersModeConfirmDelete", got.mode)
-	}
-	if cmd != nil {
-		t.Error("want nil cmd after pressing enter — enter must not confirm a delete")
-	}
-}
-
-func TestUpdateConfirm_EscCancels(t *testing.T) {
-	c := mkClient(1, "Acme", 100)
-	p := mkProject(1, "Website", c)
-	e := mkEntry(1, p, "a", time.Now(), 30)
-	m := TimersModel{mode: timersModeConfirmDelete, entries: []*model.Entry{e}}
-	m.recomputeFiltered()
-
-	got, cmd := m.updateConfirm(tea.KeyMsg{Type: tea.KeyEsc})
-	if got.mode != timersModeList {
-		t.Errorf("mode after esc = %v, want timersModeList", got.mode)
-	}
-	if cmd != nil {
-		t.Error("want nil cmd after cancelling delete")
-	}
-}
-
-func TestUpdateConfirm_OtherKeysAreNoOps(t *testing.T) {
-	m := TimersModel{mode: timersModeConfirmDelete}
-	got, cmd := m.updateConfirm(runeKey('x'))
-	if got.mode != timersModeConfirmDelete {
-		t.Errorf("mode after unrelated key = %v, want to stay timersModeConfirmDelete", got.mode)
-	}
-	if cmd != nil {
-		t.Error("want nil cmd for an unrelated keypress")
-	}
-}
-
 // ── Dropdown / autocomplete ──────────────────────────────────────────────────
 
 func TestRebuildClientMatches(t *testing.T) {
@@ -479,25 +414,6 @@ func TestApplyProjectSelection_BackfillsClient(t *testing.T) {
 	}
 	if f.inputs[fieldClient].Value() != "Acme" {
 		t.Errorf("client input should be back-filled, got %q", f.inputs[fieldClient].Value())
-	}
-}
-
-// ── Form validation ──────────────────────────────────────────────────────────
-
-func TestSubmitForm_EmptyTaskRejected(t *testing.T) {
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("   ")
-	m := TimersModel{mode: timersModeNew, form: f}
-
-	got, cmd := m.submitForm()
-	if got.err == "" {
-		t.Error("want a validation error for an empty task")
-	}
-	if got.mode != timersModeNew {
-		t.Errorf("mode after failed validation = %v, want to stay timersModeNew", got.mode)
-	}
-	if cmd != nil {
-		t.Error("want nil cmd on validation failure (no DB touch)")
 	}
 }
 
@@ -713,333 +629,6 @@ func TestUpdateForm_CancelAlwaysWins(t *testing.T) {
 		if cmd != nil {
 			t.Errorf("focusIdx %d: want nil cmd after cancel", idx)
 		}
-	}
-}
-
-// ── updateForm: fieldTask ────────────────────────────────────────────────────
-
-func TestUpdateForm_TaskField(t *testing.T) {
-	newM := func() TimersModel {
-		f := newTimerForm(nil, nil)
-		f.focusField(fieldTask)
-		return TimersModel{mode: timersModeNew, form: f}
-	}
-
-	t.Run("tab moves to client", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyTab})
-		if got.form.focusIdx != fieldClient {
-			t.Errorf("focusIdx = %d, want fieldClient", got.form.focusIdx)
-		}
-	})
-	t.Run("shift+tab moves to save", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyShiftTab})
-		if got.form.focusIdx != fieldSave {
-			t.Errorf("focusIdx = %d, want fieldSave", got.form.focusIdx)
-		}
-	})
-	t.Run("enter confirms to client", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyEnter})
-		if got.form.focusIdx != fieldClient {
-			t.Errorf("focusIdx = %d, want fieldClient", got.form.focusIdx)
-		}
-	})
-	t.Run("default forwards to input", func(t *testing.T) {
-		got, _ := newM().updateForm(runeKey('x'))
-		if got.form.inputs[fieldTask].Value() != "x" {
-			t.Errorf("task input = %q, want %q", got.form.inputs[fieldTask].Value(), "x")
-		}
-	})
-}
-
-// ── updateForm: fieldClient ──────────────────────────────────────────────────
-
-func TestUpdateForm_ClientField(t *testing.T) {
-	clients := []*model.Client{mkClient(1, "Acme", 0), mkClient(2, "Beta", 0)}
-	newM := func() TimersModel {
-		f := newTimerForm(clients, nil)
-		f.focusField(fieldClient) // matches both clients since query is empty
-		return TimersModel{mode: timersModeNew, form: f}
-	}
-
-	t.Run("tab applies selection and moves to project", func(t *testing.T) {
-		m := newM()
-		m.form.clientSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyTab})
-		if got.form.focusIdx != fieldProject {
-			t.Errorf("focusIdx = %d, want fieldProject", got.form.focusIdx)
-		}
-		if got.form.clientID == 0 {
-			t.Error("clientID should be set from the applied selection")
-		}
-	})
-	t.Run("shift+tab applies selection and moves to task", func(t *testing.T) {
-		m := newM()
-		m.form.clientSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyShiftTab})
-		if got.form.focusIdx != fieldTask {
-			t.Errorf("focusIdx = %d, want fieldTask", got.form.focusIdx)
-		}
-	})
-	t.Run("enter applies selection and moves to project", func(t *testing.T) {
-		m := newM()
-		m.form.clientSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyEnter})
-		if got.form.focusIdx != fieldProject {
-			t.Errorf("focusIdx = %d, want fieldProject", got.form.focusIdx)
-		}
-	})
-	t.Run("down moves selection and shows dropdown", func(t *testing.T) {
-		m := newM()
-		m.form.clientSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyDown})
-		if got.form.clientSel != 1 {
-			t.Errorf("clientSel = %d, want 1", got.form.clientSel)
-		}
-		if !got.form.showClientDrop {
-			t.Error("showClientDrop should be true after pressing down")
-		}
-	})
-	t.Run("down at end of list does not overflow", func(t *testing.T) {
-		m := newM()
-		m.form.clientSel = len(m.form.clientMatches) - 1
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyDown})
-		if got.form.clientSel != len(m.form.clientMatches)-1 {
-			t.Errorf("clientSel = %d, want to stay at the last index", got.form.clientSel)
-		}
-	})
-	t.Run("up moves selection back", func(t *testing.T) {
-		m := newM()
-		m.form.clientSel = 1
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyUp})
-		if got.form.clientSel != 0 {
-			t.Errorf("clientSel = %d, want 0", got.form.clientSel)
-		}
-	})
-	t.Run("up at start of list does not underflow", func(t *testing.T) {
-		m := newM()
-		m.form.clientSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyUp})
-		if got.form.clientSel != 0 {
-			t.Errorf("clientSel = %d, want to stay at 0", got.form.clientSel)
-		}
-	})
-	t.Run("default forwards to input and resets resolved id", func(t *testing.T) {
-		m := newM()
-		m.form.clientID = 99
-		got, _ := m.updateForm(runeKey('z'))
-		if !strings.Contains(got.form.inputs[fieldClient].Value(), "z") {
-			t.Errorf("client input = %q, want to contain 'z'", got.form.inputs[fieldClient].Value())
-		}
-		if got.form.clientID != 0 {
-			t.Errorf("clientID = %d, want reset to 0 after editing text", got.form.clientID)
-		}
-	})
-}
-
-// ── updateForm: fieldProject ──────────────────────────────────────────────────
-
-func TestUpdateForm_ProjectField(t *testing.T) {
-	c := mkClient(1, "Acme", 0)
-	projects := []*model.Project{mkProject(1, "Website", c), mkProject(2, "App", c)}
-	newM := func() TimersModel {
-		f := newTimerForm(nil, projects)
-		f.focusField(fieldProject)
-		return TimersModel{mode: timersModeNew, form: f}
-	}
-
-	t.Run("tab applies selection and moves to notes", func(t *testing.T) {
-		m := newM()
-		m.form.projectSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyTab})
-		if got.form.focusIdx != fieldNotes {
-			t.Errorf("focusIdx = %d, want fieldNotes", got.form.focusIdx)
-		}
-		if got.form.projectID == 0 {
-			t.Error("projectID should be set from the applied selection")
-		}
-	})
-	t.Run("shift+tab applies selection and moves to client", func(t *testing.T) {
-		m := newM()
-		m.form.projectSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyShiftTab})
-		if got.form.focusIdx != fieldClient {
-			t.Errorf("focusIdx = %d, want fieldClient", got.form.focusIdx)
-		}
-	})
-	t.Run("enter applies selection and moves to notes", func(t *testing.T) {
-		m := newM()
-		m.form.projectSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyEnter})
-		if got.form.focusIdx != fieldNotes {
-			t.Errorf("focusIdx = %d, want fieldNotes", got.form.focusIdx)
-		}
-	})
-	t.Run("down moves selection and shows dropdown", func(t *testing.T) {
-		m := newM()
-		m.form.projectSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyDown})
-		if got.form.projectSel != 1 {
-			t.Errorf("projectSel = %d, want 1", got.form.projectSel)
-		}
-		if !got.form.showProjectDrop {
-			t.Error("showProjectDrop should be true after pressing down")
-		}
-	})
-	t.Run("down at end of list does not overflow", func(t *testing.T) {
-		m := newM()
-		m.form.projectSel = len(m.form.projectMatches) - 1
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyDown})
-		if got.form.projectSel != len(m.form.projectMatches)-1 {
-			t.Errorf("projectSel = %d, want to stay at the last index", got.form.projectSel)
-		}
-	})
-	t.Run("up moves selection back", func(t *testing.T) {
-		m := newM()
-		m.form.projectSel = 1
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyUp})
-		if got.form.projectSel != 0 {
-			t.Errorf("projectSel = %d, want 0", got.form.projectSel)
-		}
-	})
-	t.Run("up at start of list does not underflow", func(t *testing.T) {
-		m := newM()
-		m.form.projectSel = 0
-		got, _ := m.updateForm(tea.KeyMsg{Type: tea.KeyUp})
-		if got.form.projectSel != 0 {
-			t.Errorf("projectSel = %d, want to stay at 0", got.form.projectSel)
-		}
-	})
-	t.Run("default forwards to input and resets resolved id", func(t *testing.T) {
-		m := newM()
-		m.form.projectID = 99
-		got, _ := m.updateForm(runeKey('z'))
-		if !strings.Contains(got.form.inputs[fieldProject].Value(), "z") {
-			t.Errorf("project input = %q, want to contain 'z'", got.form.inputs[fieldProject].Value())
-		}
-		if got.form.projectID != 0 {
-			t.Errorf("projectID = %d, want reset to 0 after editing text", got.form.projectID)
-		}
-	})
-}
-
-// ── updateForm: fieldNotes ────────────────────────────────────────────────────
-
-func TestUpdateForm_NotesField(t *testing.T) {
-	newM := func() TimersModel {
-		f := newTimerForm(nil, nil)
-		f.focusField(fieldNotes)
-		return TimersModel{mode: timersModeNew, form: f}
-	}
-
-	t.Run("tab moves to save", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyTab})
-		if got.form.focusIdx != fieldSave {
-			t.Errorf("focusIdx = %d, want fieldSave", got.form.focusIdx)
-		}
-	})
-	t.Run("shift+tab moves to project", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyShiftTab})
-		if got.form.focusIdx != fieldProject {
-			t.Errorf("focusIdx = %d, want fieldProject", got.form.focusIdx)
-		}
-	})
-	t.Run("enter moves to save", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyEnter})
-		if got.form.focusIdx != fieldSave {
-			t.Errorf("focusIdx = %d, want fieldSave", got.form.focusIdx)
-		}
-	})
-	t.Run("default forwards to input", func(t *testing.T) {
-		got, _ := newM().updateForm(runeKey('n'))
-		if got.form.inputs[fieldNotes].Value() != "n" {
-			t.Errorf("notes input = %q, want %q", got.form.inputs[fieldNotes].Value(), "n")
-		}
-	})
-}
-
-// ── updateForm: fieldSave ────────────────────────────────────────────────────
-
-func TestUpdateForm_SaveField(t *testing.T) {
-	newM := func() TimersModel {
-		f := newTimerForm(nil, nil)
-		f.focusField(fieldSave)
-		return TimersModel{mode: timersModeNew, form: f}
-	}
-
-	t.Run("tab moves to cancel", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyTab})
-		if got.form.focusIdx != fieldCancel {
-			t.Errorf("focusIdx = %d, want fieldCancel", got.form.focusIdx)
-		}
-	})
-	t.Run("shift+tab moves to notes", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyShiftTab})
-		if got.form.focusIdx != fieldNotes {
-			t.Errorf("focusIdx = %d, want fieldNotes", got.form.focusIdx)
-		}
-	})
-	t.Run("enter dispatches to submitForm", func(t *testing.T) {
-		d := newTestDB(t)
-		m := newM()
-		m.db = d
-		m.form.inputs[fieldTask].SetValue("Do the thing")
-		got, cmd := m.updateForm(tea.KeyMsg{Type: tea.KeyEnter})
-		if got.mode != timersModeList {
-			t.Errorf("mode after submit = %v, want timersModeList", got.mode)
-		}
-		if cmd == nil {
-			t.Error("want a non-nil cmd from submitForm")
-		}
-	})
-}
-
-// ── updateForm: fieldCancel ───────────────────────────────────────────────────
-
-func TestUpdateForm_CancelField(t *testing.T) {
-	newM := func() TimersModel {
-		f := newTimerForm(nil, nil)
-		f.focusField(fieldCancel)
-		return TimersModel{mode: timersModeNew, form: f, err: "stale"}
-	}
-
-	t.Run("tab moves to task", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyTab})
-		if got.form.focusIdx != fieldTask {
-			t.Errorf("focusIdx = %d, want fieldTask", got.form.focusIdx)
-		}
-	})
-	t.Run("shift+tab moves to save", func(t *testing.T) {
-		got, _ := newM().updateForm(tea.KeyMsg{Type: tea.KeyShiftTab})
-		if got.form.focusIdx != fieldSave {
-			t.Errorf("focusIdx = %d, want fieldSave", got.form.focusIdx)
-		}
-	})
-	t.Run("enter cancels the form", func(t *testing.T) {
-		got, cmd := newM().updateForm(tea.KeyMsg{Type: tea.KeyEnter})
-		if got.mode != timersModeList {
-			t.Errorf("mode = %v, want timersModeList", got.mode)
-		}
-		if got.err != "" {
-			t.Errorf("err = %q, want cleared", got.err)
-		}
-		if cmd != nil {
-			t.Error("want nil cmd after cancel")
-		}
-	})
-}
-
-// ── updateConfirm: nil-selection edge case ───────────────────────────────────
-
-func TestUpdateConfirm_YKeyWithNoSelection(t *testing.T) {
-	// filtered is empty (no entries), so selectedEntry() is nil and the "y"
-	// case must return early without dispatching a delete cmd.
-	m := TimersModel{mode: timersModeConfirmDelete}
-	got, cmd := m.updateConfirm(runeKey('y'))
-	if got.mode != timersModeList {
-		t.Errorf("mode after 'y' with no selection = %v, want timersModeList", got.mode)
-	}
-	if cmd != nil {
-		t.Error("want nil cmd when there is nothing selected to delete")
 	}
 }
 
@@ -1393,140 +982,6 @@ func TestTogglePaidCmd(t *testing.T) {
 	})
 }
 
-// ── submitForm ────────────────────────────────────────────────────────────────
-
-func TestSubmitForm_NewTimer_ResolveProjectError(t *testing.T) {
-	d := newTestDB(t)
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Do work")
-	f.inputs[fieldClient].SetValue("Acme") // clientID==0, clientName!="" -> ListClients()
-	m := TimersModel{mode: timersModeNew, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	if cmd == nil {
-		t.Fatal("want a non-nil cmd")
-	}
-	d.Close()
-	msg := cmd()
-	if _, ok := msg.(ErrMsg); !ok {
-		t.Errorf("submitForm (new) with a closed db produced %T, want ErrMsg", msg)
-	}
-}
-
-func TestSubmitForm_NewTimer_ExistingProject(t *testing.T) {
-	d := newTestDB(t)
-	c, _ := d.CreateClient("Acme", 0)
-	p, _ := d.CreateProject(c.ID, "Web")
-
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Do work")
-	f.projectID = p.ID // explicit selection -> resolveProject short-circuits
-	m := TimersModel{mode: timersModeNew, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	if cmd == nil {
-		t.Fatal("want a non-nil cmd")
-	}
-	msg := cmd()
-	invokeBatch(t, msg)
-
-	entries, err := d.ListEntries(0, "", "", true)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("ListEntries = %+v, err=%v, want 1 entry", entries, err)
-	}
-	if entries[0].ProjectID != p.ID {
-		t.Errorf("started entry's ProjectID = %d, want %d", entries[0].ProjectID, p.ID)
-	}
-}
-
-func TestSubmitForm_NewTimer_Uncategorized(t *testing.T) {
-	d := newTestDB(t)
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Do work") // no client/project text -> resolvedProjectID==0
-	m := TimersModel{mode: timersModeNew, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	if cmd == nil {
-		t.Fatal("want a non-nil cmd")
-	}
-	msg := cmd()
-	invokeBatch(t, msg)
-
-	clients, _ := d.ListClients()
-	found := false
-	for _, c := range clients {
-		if c.Name == "Uncategorized" {
-			found = true
-		}
-	}
-	if !found {
-		t.Error("want an 'Uncategorized' client to have been created")
-	}
-}
-
-func TestSubmitForm_Edit_NotFound(t *testing.T) {
-	d := newTestDB(t)
-	c, _ := d.CreateClient("Acme", 0)
-	p, _ := d.CreateProject(c.ID, "Web")
-	// One real entry exists, but we'll submit an edit for a different (nonexistent) ID.
-	if _, err := d.StartEntry(p.ID, "existing"); err != nil {
-		t.Fatalf("StartEntry: %v", err)
-	}
-
-	f := newTimerForm(nil, nil)
-	f.entryID = 99999
-	f.inputs[fieldTask].SetValue("Updated task")
-	m := TimersModel{mode: timersModeEdit, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	if cmd == nil {
-		t.Fatal("want a non-nil cmd")
-	}
-	msg := cmd()
-	errMsg, ok := msg.(ErrMsg)
-	if !ok {
-		t.Fatalf("got %T, want ErrMsg", msg)
-	}
-	if string(errMsg) != "Entry not found" {
-		t.Errorf("err = %q, want %q", errMsg, "Entry not found")
-	}
-}
-
-func TestSubmitForm_Edit_Success(t *testing.T) {
-	d := newTestDB(t)
-	c, _ := d.CreateClient("Acme", 0)
-	p, _ := d.CreateProject(c.ID, "Web")
-	entry, err := d.StartEntry(p.ID, "original task")
-	if err != nil {
-		t.Fatalf("StartEntry: %v", err)
-	}
-	if err := d.StopEntry(entry.ID); err != nil {
-		t.Fatalf("StopEntry: %v", err)
-	}
-
-	f := newTimerForm(nil, nil)
-	f.entryID = entry.ID
-	f.inputs[fieldTask].SetValue("Updated task")
-	f.inputs[fieldNotes].SetValue("Updated notes")
-	f.projectID = p.ID
-	m := TimersModel{mode: timersModeEdit, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	if cmd == nil {
-		t.Fatal("want a non-nil cmd")
-	}
-	msg := cmd()
-	invokeBatch(t, msg)
-
-	entries, err := d.ListEntries(0, "", "", true)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("ListEntries = %+v, err=%v, want 1 entry", entries, err)
-	}
-	if entries[0].Task != "Updated task" || entries[0].Notes != "Updated notes" {
-		t.Errorf("entry after edit = %+v, want task/notes updated", entries[0])
-	}
-}
-
 // ── mustLoadEntries ───────────────────────────────────────────────────────────
 
 func TestMustLoadEntries(t *testing.T) {
@@ -1702,141 +1157,38 @@ func TestStartCmd_StartEntryError(t *testing.T) {
 	}
 }
 
-// ── submitForm: remaining error branches, isolated one call at a time ───────
-
-func TestSubmitForm_NewTimer_StopAllRunningError(t *testing.T) {
-	d := newTestDB(t)
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Do work") // client/project blank -> resolveProject skips the DB entirely
-	m := TimersModel{mode: timersModeNew, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	if cmd == nil {
-		t.Fatal("want a non-nil cmd")
-	}
-	d.Close() // makes StopAllRunning fail without resolveProject having touched the db
-	msg := cmd()
-	if _, ok := msg.(ErrMsg); !ok {
-		t.Errorf("got %T, want ErrMsg from StopAllRunning failing", msg)
-	}
-}
-
-func TestSubmitForm_NewTimer_StartEntryErrorWithResolvedProject(t *testing.T) {
-	d := newTestDB(t)
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Do work")
-	f.projectID = 99999 // explicit selection short-circuits resolveProject; FK violation on StartEntry
-	m := TimersModel{mode: timersModeNew, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	msg := cmd()
-	if _, ok := msg.(ErrMsg); !ok {
-		t.Errorf("got %T, want ErrMsg from StartEntry's FK violation", msg)
-	}
-}
-
-func TestSubmitForm_NewTimer_EnsureUncategorizedProjectError(t *testing.T) {
-	d, path := newTestDBAtPath(t)
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Do work") // blank client/project -> ensureUncategorizedProject path
-	m := TimersModel{mode: timersModeNew, form: f, db: d}
-	_, cmd := m.submitForm()
-
-	// Drop clients (not entries) so StopAllRunning still succeeds but
-	// ensureUncategorizedProject's ListClients() call fails.
-	dropTableRaw(t, path, "clients")
-
-	msg := cmd()
-	if _, ok := msg.(ErrMsg); !ok {
-		t.Errorf("got %T, want ErrMsg from ensureUncategorizedProject failing", msg)
-	}
-}
-
-func TestSubmitForm_Edit_ResolveProjectError(t *testing.T) {
-	d := newTestDB(t)
-	f := newTimerForm(nil, nil)
-	f.entryID = 1
-	f.inputs[fieldTask].SetValue("Updated task")
-	f.inputs[fieldClient].SetValue("Acme") // clientID==0, clientName!="" -> ListClients()
-	m := TimersModel{mode: timersModeEdit, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	d.Close()
-	msg := cmd()
-	if _, ok := msg.(ErrMsg); !ok {
-		t.Errorf("got %T, want ErrMsg from resolveProject failing", msg)
-	}
-}
-
-func TestSubmitForm_Edit_ListEntriesError(t *testing.T) {
-	d, path := newTestDBAtPath(t)
-	c, _ := d.CreateClient("Acme", 0)
-	p, _ := d.CreateProject(c.ID, "Web")
-
-	f := newTimerForm(nil, nil)
-	f.entryID = 1
-	f.inputs[fieldTask].SetValue("Updated task")
-	f.projectID = p.ID // short-circuits resolveProject, no DB touch
-	m := TimersModel{mode: timersModeEdit, form: f, db: d}
-
-	dropTableRaw(t, path, "entries")
-
-	_, cmd := m.submitForm()
-	msg := cmd()
-	if _, ok := msg.(ErrMsg); !ok {
-		t.Errorf("got %T, want ErrMsg from ListEntries failing", msg)
-	}
-}
-
-func TestSubmitForm_Edit_UpdateEntryError(t *testing.T) {
-	d := newTestDB(t)
-	c, _ := d.CreateClient("Acme", 0)
-	p, _ := d.CreateProject(c.ID, "Web")
-	entry, err := d.StartEntry(p.ID, "original task")
-	if err != nil {
-		t.Fatalf("StartEntry: %v", err)
-	}
-
-	f := newTimerForm(nil, nil)
-	f.entryID = entry.ID
-	f.inputs[fieldTask].SetValue("Updated task")
-	f.projectID = 99999 // resolves via short-circuit; FK violation on UpdateEntry
-	m := TimersModel{mode: timersModeEdit, form: f, db: d}
-
-	_, cmd := m.submitForm()
-	msg := cmd()
-	if _, ok := msg.(ErrMsg); !ok {
-		t.Errorf("got %T, want ErrMsg from UpdateEntry's FK violation", msg)
-	}
-}
-
 // ── View / viewList / viewEmptyState ─────────────────────────────────────────
 
 func TestView_DispatchesByMode(t *testing.T) {
 	f := newTimerForm(nil, nil)
 	newMode := TimersModel{mode: timersModeNew, form: f, width: 100, height: 30}
-	if got := newMode.View(); !strings.Contains(got, "New Timer") {
+	if got := newMode.View(); !strings.Contains(got, "New timer") {
 		t.Errorf("View() in new-form mode should render the form, got %q", got)
 	}
 
 	editForm := f
 	editForm.entryID = 42
 	editMode := TimersModel{mode: timersModeEdit, form: editForm, width: 100, height: 30}
-	if got := editMode.View(); !strings.Contains(got, "Edit Entry") {
+	if got := editMode.View(); !strings.Contains(got, "Edit entry") {
 		t.Errorf("View() in edit-form mode should render the form, got %q", got)
 	}
 
 	listMode := TimersModel{mode: timersModeList, width: 100, height: 30}
-	if got := listMode.View(); !strings.Contains(got, "No entries yet") {
-		t.Errorf("View() in list mode with no entries should render the empty state, got %q", got)
+	if got := listMode.View(); !strings.Contains(got, "Nothing tracked yet") {
+		t.Errorf("View() in list mode with no entries should render the first-run screen, got %q", got)
 	}
 }
 
 func TestViewList_EmptyEntries(t *testing.T) {
 	m := TimersModel{width: 100, height: 30}
-	got := m.viewList()
-	if !strings.Contains(got, "No entries yet") {
-		t.Errorf("viewList() with no entries at all = %q, want the 'no entries yet' empty state", got)
+	got := plain(m.viewList())
+	for _, want := range []string{"╭┴───┴╮", "Nothing tracked yet", "Press n to start your first timer.", "n  New timer", "Tip: the aliasOS bar widget starts and stops these timers too."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("viewList() with no entries at all is missing %q:\n%s", want, got)
+		}
+	}
+	if lines := strings.Split(got, "\n"); len(lines) != m.innerHeight() {
+		t.Errorf("first-run screen is %d rows, want the body's %d", len(lines), m.innerHeight())
 	}
 }
 
@@ -1937,7 +1289,7 @@ func TestViewList_ScrollIndicators(t *testing.T) {
 	}
 }
 
-func TestViewList_ConfirmDeleteModal(t *testing.T) {
+func TestView_ConfirmDeleteModal(t *testing.T) {
 	c := mkClient(1, "Acme", 0)
 	p := mkProject(1, "Web", c)
 	e := mkEntry(1, p, "delete me", time.Now(), 30)
@@ -1945,11 +1297,12 @@ func TestViewList_ConfirmDeleteModal(t *testing.T) {
 	m.recomputeFiltered()
 	m.cursor = 0
 
-	got := m.viewList()
-	if !strings.Contains(got, "Delete") || !strings.Contains(got, "confirm") {
-		t.Errorf("viewList() in confirm-delete mode should overlay the delete modal, got:\n%s", got)
+	m.deleteID = e.ID
+	got := plain(m.View())
+	if !strings.Contains(got, "Delete entry?") || !strings.Contains(got, "Keep it") || !strings.Contains(got, "“delete me”") {
+		t.Errorf("View() in confirm-delete mode should overlay the delete modal, got:\n%s", got)
 	}
-	if !strings.Contains(got, "This cannot be undone") {
+	if !strings.Contains(got, "This can’t be undone.") {
 		t.Errorf("viewList() confirm-delete modal should show the warning, got:\n%s", got)
 	}
 	// The list itself must still be visible around/behind the modal — the
@@ -2139,173 +1492,6 @@ func TestViewList_HeightStaysConstantAcrossStickyHeaderBoundary(t *testing.T) {
 	}
 }
 
-// ── viewForm ──────────────────────────────────────────────────────────────────
-
-func TestViewForm_NewVsEditTitle(t *testing.T) {
-	f := newTimerForm(nil, nil)
-	newM := TimersModel{mode: timersModeNew, form: f}
-	if got := newM.viewForm(); !strings.Contains(got, "New Timer") {
-		t.Errorf("viewForm() for a new entry should say 'New Timer', got %q", got)
-	}
-
-	f2 := f
-	f2.entryID = 42
-	editM := TimersModel{mode: timersModeEdit, form: f2}
-	if got := editM.viewForm(); !strings.Contains(got, "Edit Entry") {
-		t.Errorf("viewForm() for an existing entry should say 'Edit Entry', got %q", got)
-	}
-}
-
-// TestRenderFormField_LabelLineStructure checks the label and input text
-// land together on line 0 (with only the border's dashes on line 1) —
-// lipgloss.Top alignment already got this right on its own, unlike the
-// date-range filter bar's Center-alignment bug, so this is a sanity check
-// rather than a regression test for that specific failure mode.
-func TestRenderFormField_LabelLineStructure(t *testing.T) {
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Fix nav bug")
-
-	got := f.renderFormField("Task", fieldTask)
-	lines := strings.Split(got, "\n")
-	if len(lines) != 2 {
-		t.Fatalf("renderFormField produced %d lines, want 2 (text line + border line):\n%s", len(lines), got)
-	}
-
-	textLine, borderLine := lines[0], lines[1]
-	if !strings.Contains(textLine, "Task") || !strings.Contains(textLine, "Fix nav bug") {
-		t.Errorf("line 0 (text line) missing label/value, got %q", textLine)
-	}
-	if strings.Contains(borderLine, "Task") || strings.Contains(borderLine, "Fix nav bug") {
-		t.Errorf("line 1 (border line) should not contain the label/value, got %q", borderLine)
-	}
-	if !strings.Contains(borderLine, "─") {
-		t.Errorf("line 1 (border line) should contain the input box's underline, got %q", borderLine)
-	}
-}
-
-// TestRenderFormField_NoUnstyledBackgroundGap is the actual regression test:
-// the label (1 line) is shorter than the input box (2 lines: text + border),
-// so lipgloss.JoinHorizontal used to auto-pad the label with a genuinely
-// unstyled blank row under it — visible as a gap of the terminal's default
-// color next to the box's border line. Top alignment already put the label
-// text on the right line (see TestRenderFormField_LabelLineStructure), so
-// only unstyledCellCount can actually catch this; a text-position check
-// can't.
-func TestRenderFormField_NoUnstyledBackgroundGap(t *testing.T) {
-	f := newTimerForm(nil, nil)
-	f.inputs[fieldTask].SetValue("Fix nav bug")
-
-	var got string
-	n := unstyledCellCount(t, func() string {
-		got = f.renderFormField("Task", fieldTask)
-		return got
-	})
-	if n > 0 {
-		t.Errorf("renderFormField has %d unstyled cell(s), want 0:\n%s", n, got)
-	}
-}
-
-// TestRenderFormField_PicksUpLiveThemeChange guards against a real bug: a
-// textinput.Model's own internal styles (PromptStyle/TextStyle/
-// PlaceholderStyle/Cursor styles) are set once, at construction
-// (makeTextInput), from the theme active at that moment — they aren't among
-// the package Style* vars RefreshTheme recomputes on a live theme change.
-// Without refreshInputStyle re-applying them on every render, a form opened
-// before a theme switch (e.g. an aliasos theme swap picked up mid-session by
-// theme.Watch) would keep showing its input fields' old background
-// indefinitely, even though everything else in the view updates.
-func TestRenderFormField_PicksUpLiveThemeChange(t *testing.T) {
-	withTestPalette(t, theme.Palette{
-		Primary: "#91b0de", Accent: "#9dc6e9", Success: "#99c2ed",
-		Warning: "#a4cbf7", Danger: "#c79ea9", Text: "#c2d9e9",
-		Dim: "#b7d2e5", Subtle: "#899eac", Bg: "#010101",
-		BgAlt: "#0f1720", Border: "#5f6468", Highlight: "#afcfff",
-	})
-	f := newTimerForm(nil, nil) // bakes its inputs' styles under Bg=#010101
-
-	// Skips the placeholder's leading "W": textinput renders that first rune
-	// under a separate (cursor-position) style span, so it isn't a reliable
-	// probe point for the plain PlaceholderStyle background this test cares
-	// about.
-	placeholder := "hat are you working on?"
-	forceTrueColor(t)
-	before := f.renderFormField("Task", fieldTask)
-	if got := activeBackgroundAt(before, placeholder); got != "1;1;1" {
-		t.Fatalf("before switch: background at placeholder = %q, want 1;1;1 (Bg=#010101)", got)
-	}
-
-	// Live theme switch — same form, no recreation, exactly like a running
-	// app's theme.CheckReload()/theme.Watch() firing while this form is open.
-	withTestPalette(t, theme.Palette{
-		Primary: "#91b0de", Accent: "#9dc6e9", Success: "#99c2ed",
-		Warning: "#a4cbf7", Danger: "#c79ea9", Text: "#c2d9e9",
-		Dim: "#b7d2e5", Subtle: "#899eac", Bg: "#020202",
-		BgAlt: "#0f1720", Border: "#5f6468", Highlight: "#afcfff",
-	})
-
-	after := f.renderFormField("Task", fieldTask)
-	if got := activeBackgroundAt(after, placeholder); got != "2;2;2" {
-		t.Errorf("after switch: background at placeholder = %q, want 2;2;2 (Bg=#020202) — the field is still showing the old theme's background", got)
-	}
-}
-
-func TestViewForm_ClientDropdownVisible(t *testing.T) {
-	clients := []*model.Client{mkClient(1, "Acme", 0), mkClient(2, "Beta", 0)}
-	f := newTimerForm(clients, nil)
-	f.focusField(fieldClient) // matches both clients (empty query) -> showClientDrop true
-	m := TimersModel{mode: timersModeNew, form: f}
-	got := m.viewForm()
-	if !strings.Contains(got, "Acme") {
-		t.Errorf("viewForm() with the client dropdown open should list matching clients, got %q", got)
-	}
-}
-
-func TestViewForm_ProjectDropdownVisible(t *testing.T) {
-	c := mkClient(1, "Acme", 0)
-	projects := []*model.Project{mkProject(1, "Website", c), mkProject(2, "App", c)}
-	f := newTimerForm(nil, projects)
-	f.focusField(fieldProject)
-	m := TimersModel{mode: timersModeNew, form: f}
-	got := m.viewForm()
-	if !strings.Contains(got, "Website") {
-		t.Errorf("viewForm() with the project dropdown open should list matching projects, got %q", got)
-	}
-}
-
-func TestViewForm_ErrLine(t *testing.T) {
-	f := newTimerForm(nil, nil)
-	m := TimersModel{mode: timersModeNew, form: f, err: "something broke"}
-	got := m.viewForm()
-	if !strings.Contains(got, "something broke") {
-		t.Errorf("viewForm() with a set err should render it, got %q", got)
-	}
-}
-
-// ── renderDropdown ────────────────────────────────────────────────────────────
-
-func TestRenderDropdown_FewItems(t *testing.T) {
-	items := []dropdownItem{{id: 0, label: `+ Create "New"`}, {id: 1, label: "Existing"}}
-	// sel=1 selects the second (nonzero-id) item, leaving the first
-	// (id==0, "create new") item unselected — exercises both the
-	// unselected-id-0 style branch and the unselected-nonzero-id branch.
-	got := renderDropdown(items, 1)
-	if !strings.Contains(got, "New") || !strings.Contains(got, "Existing") {
-		t.Errorf("renderDropdown with <=7 items should render all of them, got %q", got)
-	}
-}
-
-func TestRenderDropdown_ManyItemsWindowed(t *testing.T) {
-	var items []dropdownItem
-	for i := 0; i < 20; i++ {
-		items = append(items, dropdownItem{id: int64(i + 1), label: "item"})
-	}
-	sel := 19 // near the end -> exercises the "start := sel-4" windowing clamp
-	got := renderDropdown(items, sel)
-	if got == "" {
-		t.Fatal("renderDropdown produced empty output")
-	}
-}
-
 // ── statusLabel / invoiceLabel / billingStr ──────────────────────────────────
 
 func TestInvoiceLabel(t *testing.T) {
@@ -2451,24 +1637,6 @@ func TestRenderDayHeaderLine_NarrowGapClamped(t *testing.T) {
 	got := m.renderDayHeaderLine(time.Now(), 5, dayHeads{now: time.Now()}) // contentW too small -> gap clamps to 0
 	if got == "" {
 		t.Fatal("renderDayHeaderLine produced empty output")
-	}
-}
-
-// ── viewForm: save/cancel button focus styling ───────────────────────────────
-
-func TestViewForm_SaveAndCancelButtonFocus(t *testing.T) {
-	saveFocused := newTimerForm(nil, nil)
-	saveFocused.focusField(fieldSave)
-	m := TimersModel{mode: timersModeNew, form: saveFocused}
-	if got := m.viewForm(); !strings.Contains(got, "Save & Start") {
-		t.Errorf("viewForm() with Save focused should still render the Save button, got %q", got)
-	}
-
-	cancelFocused := newTimerForm(nil, nil)
-	cancelFocused.focusField(fieldCancel)
-	m2 := TimersModel{mode: timersModeNew, form: cancelFocused}
-	if got := m2.viewForm(); !strings.Contains(got, "Cancel") {
-		t.Errorf("viewForm() with Cancel focused should still render the Cancel button, got %q", got)
 	}
 }
 

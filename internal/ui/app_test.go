@@ -439,13 +439,7 @@ func TestRenderTopBar_IdleWhenNoRunningEntry(t *testing.T) {
 // The bottom line carries the view's keys on the left and the latest status
 // on the right; keys that don't fit are dropped whole.
 func TestRenderBottomBar_KeysAndStatus(t *testing.T) {
-	d := newTestDB(t)
-	m, err := New(d)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	m.width, m.height = 140, 40
-	m.timers.SetSize(ContentWidth(140), 36)
+	m := sampleApp(t, 140, 40)
 	m.statusMsg = `Started "Pricing page layout"`
 	line := strings.Split(plainText(m.renderBottomBar()), "\n")[1]
 	for _, want := range []string{" n  new", " space  start/stop", " d  delete", `✓ Started "Pricing page layout"`} {

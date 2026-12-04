@@ -1,0 +1,706 @@
+package views
+
+// The timer form (ALI-2616): New timer on the Timers tab, and Edit entry
+// on the Timers and Reports tabs, drawn as a modal (see modal.go).
+//
+// New timer: Task, Client, Project, Notes, Start and End. Start is blank
+// for now or takes a past time; with an End too, it records a finished
+// entry instead of starting a timer. Task takes quick add: "Logo
+// @Fieldnote Studio/Brand refresh" fills Client and Project when the field
+// is left (tab, or enter to save), the same text `notch start --task`
+// reads (internal/quickadd).
+//
+// Edit entry adds the Invoiced and Paid toggles and, on the Timers tab,
+// Delete entry.
+//
+// Times follow the CLI's rules: none in the future, and the end not before
+// the start. Errors sit under their field.
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aliasproject/notch/internal/db"
+	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/quickadd"
+	"github.com/aliasproject/notch/internal/theme"
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// ── Fields ────────────────────────────────────────────────────────────────────
+
+// The form's text inputs, in timerForm.inputs.
+const (
+	fieldTask = iota
+	fieldClient
+	fieldProject
+	fieldStart
+	fieldEnd
+	fieldNotes
+	fieldInputs
+)
+
+// Its toggles and buttons, after the inputs.
+const (
+	fieldInvoiced = fieldInputs + iota
+	fieldPaid
+	fieldSave
+	fieldCancel
+	fieldDelete
+	fieldCount
+)
+
+// The form's results from updateTimerFormFields.
+const (
+	formCancel = "cancel"
+	formSubmit = "submit"
+	formDelete = "delete"
+)
+
+// Suggestion navigation. Deliberately arrow-only: the list keymaps alias
+// j/k to up/down, and those letters have to type into the field.
+var (
+	dropdownUp   = key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "up"))
+	dropdownDown = key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "down"))
+)
+
+// The form's messages, shared with the tests.
+const (
+	errTaskRequired   = "Enter what you're working on."
+	errTimeFormat     = "Use a time like 9:05 AM or 2026-12-03 09:05."
+	errStartFuture    = "The start can't be in the future."
+	errEndFuture      = "The end can't be in the future."
+	errStartRequired  = "Enter a start time."
+	errEndRequired    = "Enter an end time."
+	errEndNeedsStart  = "An End needs a past Start."
+	errEndBeforeStart = "The end is before the start."
+	errRunningLater   = "The running timer started after this. Stop it or pick a later start."
+	errInvoiceRunning = "Stop the timer before invoicing it."
+)
+
+type dropdownItem struct {
+	id    int64 // 0 = "+ Create"
+	label string
+}
+
+// timerForm holds the state of a New timer or Edit entry form. Client and
+// Project suggest matches as you type and create what doesn't exist yet.
+type timerForm struct {
+	entryID   int64 // 0 = new
+	running   bool  // editing a running entry: End can stay blank
+	canDelete bool  // offer Delete entry (the Timers tab)
+
+	inputs   [fieldInputs]textinput.Model
+	focusIdx int
+
+	allClients    []*model.Client
+	clientMatches []dropdownItem
+	clientSel     int
+	clientID      int64 // 0 = create from the typed name
+
+	allProjects    []*model.Project
+	projectMatches []dropdownItem
+	projectSel     int
+	projectID      int64 // 0 = create from the typed name
+
+	showClientDrop  bool
+	showProjectDrop bool
+
+	invoiced, paid bool
+
+	errs fieldErrors
+}
+
+func newTimerForm(clients []*model.Client, projects []*model.Project) timerForm {
+	var inputs [fieldInputs]textinput.Model
+	inputs[fieldTask] = makeTextInput("what you're working on", 200, 44)
+	inputs[fieldClient] = makeTextInput("type to find or create", 64, 44)
+	inputs[fieldProject] = makeTextInput("type to find or create", 64, 44)
+	inputs[fieldStart] = makeTextInput("now", 20, 44)
+	inputs[fieldEnd] = makeTextInput("blank keeps it running", 20, 44)
+	inputs[fieldNotes] = makeTextInput("optional", 500, 44)
+	inputs[fieldTask].Focus()
+
+	f := timerForm{
+		inputs:      inputs,
+		focusIdx:    fieldTask,
+		allClients:  clients,
+		allProjects: projects,
+	}
+	f.rebuildClientMatches()
+	f.rebuildProjectMatches()
+	return f
+}
+
+// fill loads e into an Edit entry form.
+func (f *timerForm) fill(e *model.Entry) {
+	f.entryID = e.ID
+	f.running = e.IsRunning()
+	f.invoiced, f.paid = e.Invoiced, e.Paid
+	f.inputs[fieldTask].SetValue(e.Task)
+	f.inputs[fieldNotes].SetValue(e.Notes)
+	f.inputs[fieldStart].SetValue(e.StartTime.Local().Format("2006-01-02 15:04"))
+	f.inputs[fieldStart].Placeholder = "2026-12-03 09:05"
+	if e.EndTime != nil {
+		f.inputs[fieldEnd].SetValue(e.EndTime.Local().Format("2006-01-02 15:04"))
+		f.inputs[fieldEnd].Placeholder = "2026-12-03 17:30"
+	} else {
+		f.inputs[fieldEnd].Placeholder = "running"
+	}
+	if e.Project != nil {
+		f.projectID = e.Project.ID
+		f.inputs[fieldProject].SetValue(e.Project.Name)
+		if e.Project.Client != nil {
+			f.clientID = e.Project.Client.ID
+			f.inputs[fieldClient].SetValue(e.Project.Client.Name)
+		}
+	}
+	f.rebuildClientMatches()
+	f.rebuildProjectMatches()
+}
+
+// ── Suggestions ───────────────────────────────────────────────────────────────
+
+// rebuildClientMatches lists the clients whose names hold the typed text,
+// an exact match first, then "+ Create" when none matches exactly.
+func (f *timerForm) rebuildClientMatches() {
+	typed := strings.TrimSpace(f.inputs[fieldClient].Value())
+	query := strings.ToLower(typed)
+	f.clientMatches = nil
+	exact := false
+	for _, c := range f.allClients {
+		switch {
+		case strings.EqualFold(c.Name, typed):
+			exact = true
+			f.clientMatches = append([]dropdownItem{{id: c.ID, label: c.Name}}, f.clientMatches...)
+		case query == "" || strings.Contains(strings.ToLower(c.Name), query):
+			f.clientMatches = append(f.clientMatches, dropdownItem{id: c.ID, label: c.Name})
+		}
+	}
+	if typed != "" && !exact {
+		f.clientMatches = append(f.clientMatches, dropdownItem{id: 0, label: fmt.Sprintf("+ Create “%s”", typed)})
+	}
+	if f.clientSel >= len(f.clientMatches) {
+		f.clientSel = 0
+	}
+}
+
+// rebuildProjectMatches lists the projects whose names hold the typed
+// text, only the chosen client's when there is one, an exact match first,
+// then "+ Create" when none matches exactly.
+func (f *timerForm) rebuildProjectMatches() {
+	typed := strings.TrimSpace(f.inputs[fieldProject].Value())
+	query := strings.ToLower(typed)
+	f.projectMatches = nil
+	exact := false
+	for _, p := range f.allProjects {
+		if f.clientID != 0 && p.ClientID != f.clientID {
+			continue
+		}
+		label := p.Name
+		if f.clientID == 0 && p.Client != nil {
+			label = p.Client.Name + " › " + p.Name
+		}
+		switch {
+		case strings.EqualFold(p.Name, typed):
+			exact = true
+			f.projectMatches = append([]dropdownItem{{id: p.ID, label: label}}, f.projectMatches...)
+		case query == "" || strings.Contains(strings.ToLower(p.Name), query):
+			f.projectMatches = append(f.projectMatches, dropdownItem{id: p.ID, label: label})
+		}
+	}
+	if typed != "" && !exact {
+		f.projectMatches = append(f.projectMatches, dropdownItem{id: 0, label: fmt.Sprintf("+ Create “%s”", typed)})
+	}
+	if f.projectSel >= len(f.projectMatches) {
+		f.projectSel = 0
+	}
+}
+
+// applyClientSelection puts the highlighted suggestion in the Client field.
+// A different client clears Project.
+func (f *timerForm) applyClientSelection() {
+	if len(f.clientMatches) == 0 {
+		return
+	}
+	item := f.clientMatches[f.clientSel]
+	if item.id == 0 {
+		f.clientID = 0
+		f.clearProject()
+	} else if item.id != f.clientID {
+		f.clearProject()
+		f.clientID = item.id
+		for _, c := range f.allClients {
+			if c.ID == item.id {
+				f.inputs[fieldClient].SetValue(c.Name)
+				break
+			}
+		}
+	}
+	f.showClientDrop = false
+	f.rebuildProjectMatches()
+}
+
+// clearProject empties Project, so a project of the old client isn't kept.
+func (f *timerForm) clearProject() {
+	f.inputs[fieldProject].SetValue("")
+	f.projectID = 0
+	f.projectSel = 0
+}
+
+// applyProjectSelection puts the highlighted suggestion in the Project
+// field, and its client in an empty Client field.
+func (f *timerForm) applyProjectSelection() {
+	if len(f.projectMatches) == 0 {
+		return
+	}
+	item := f.projectMatches[f.projectSel]
+	f.projectID = item.id
+	for _, p := range f.allProjects {
+		if p.ID == item.id && item.id != 0 {
+			f.inputs[fieldProject].SetValue(p.Name)
+			if f.clientID == 0 && p.Client != nil {
+				f.clientID = p.Client.ID
+				f.inputs[fieldClient].SetValue(p.Client.Name)
+				delete(f.errs, fieldClient)
+			}
+			break
+		}
+	}
+	f.showProjectDrop = false
+}
+
+// applyQuickAdd moves an "@client/project" ending from Task into Client and
+// Project, when both are empty, matching existing names without regard to
+// case.
+func (f *timerForm) applyQuickAdd() {
+	if strings.TrimSpace(f.inputs[fieldClient].Value()) != "" || strings.TrimSpace(f.inputs[fieldProject].Value()) != "" {
+		return
+	}
+	q := quickadd.Parse(f.inputs[fieldTask].Value())
+	if !q.Placed() {
+		return
+	}
+	f.inputs[fieldTask].SetValue(q.Task)
+	f.clientID, f.projectID = 0, 0
+	f.inputs[fieldClient].SetValue(q.Client)
+	for _, c := range f.allClients {
+		if strings.EqualFold(c.Name, q.Client) {
+			f.clientID = c.ID
+			f.inputs[fieldClient].SetValue(c.Name)
+			break
+		}
+	}
+	f.inputs[fieldProject].SetValue(q.Project)
+	for _, p := range f.allProjects {
+		if f.clientID != 0 && p.ClientID == f.clientID && strings.EqualFold(p.Name, q.Project) {
+			f.projectID = p.ID
+			f.inputs[fieldProject].SetValue(p.Name)
+			break
+		}
+	}
+	f.rebuildClientMatches()
+	f.rebuildProjectMatches()
+}
+
+// ── Focus ─────────────────────────────────────────────────────────────────────
+
+// order is the tab order: the boards' order of the fields, then the buttons.
+func (f *timerForm) order() []int {
+	if f.entryID == 0 {
+		return []int{fieldTask, fieldClient, fieldProject, fieldNotes, fieldStart, fieldEnd, fieldSave, fieldCancel}
+	}
+	o := []int{fieldTask, fieldClient, fieldProject, fieldStart, fieldEnd, fieldNotes, fieldInvoiced, fieldPaid, fieldSave, fieldCancel}
+	if f.canDelete {
+		o = append(o, fieldDelete)
+	}
+	return o
+}
+
+// step returns the field d places from the focused one in tab order.
+func (f *timerForm) step(d int) int {
+	o := f.order()
+	at := 0
+	for i, idx := range o {
+		if idx == f.focusIdx {
+			at = i
+		}
+	}
+	return o[((at+d)%len(o)+len(o))%len(o)]
+}
+
+// focusField moves the focus to idx, with the suggestions closed.
+func (f *timerForm) focusField(idx int) {
+	for i := range f.inputs {
+		f.inputs[i].Blur()
+	}
+	f.focusIdx = idx
+	if idx < fieldInputs {
+		f.inputs[idx].Focus()
+	}
+	f.showClientDrop, f.showProjectDrop = false, false
+}
+
+// leave finishes the focused field before the focus moves or the form is
+// saved: Task's quick add, or the suggestion picked in Client or Project.
+func (f *timerForm) leave() {
+	switch f.focusIdx {
+	case fieldTask:
+		f.applyQuickAdd()
+	case fieldClient:
+		if f.showClientDrop {
+			f.applyClientSelection()
+		}
+	case fieldProject:
+		if f.showProjectDrop {
+			f.applyProjectSelection()
+		}
+	}
+	f.showClientDrop, f.showProjectDrop = false, false
+}
+
+// toggleBilling flips Invoiced or Paid. Paid needs Invoiced: ticking Paid
+// ticks Invoiced, and clearing Invoiced clears Paid.
+func (f *timerForm) toggleBilling(idx int) {
+	switch idx {
+	case fieldInvoiced:
+		f.invoiced = !f.invoiced
+		if !f.invoiced {
+			f.paid = false
+		}
+	case fieldPaid:
+		f.paid = !f.paid
+		if f.paid {
+			f.invoiced = true
+		}
+	}
+	delete(f.errs, fieldInvoiced)
+}
+
+// ── Keys ──────────────────────────────────────────────────────────────────────
+
+// updateTimerFormFields handles a key in a timer form: tab and shift+tab
+// move, the arrows choose a suggestion, space toggles and presses buttons,
+// and enter picks a suggestion when they're open and otherwise saves (or
+// presses Cancel or Delete entry when one has focus). It returns
+// formCancel, formSubmit or formDelete for the caller to act on, or "".
+//
+// It's a function of the form alone, not of TimersModel, because Reports
+// edits entries with the same form: the app sends every message but keys
+// to all tabs, so form state kept in TimersModel would react to both.
+func updateTimerFormFields(f *timerForm, msg tea.KeyMsg) (action string, cmd tea.Cmd) {
+	switch {
+	case key.Matches(msg, timersKeys.Cancel):
+		return formCancel, nil
+
+	case msg.Type == tea.KeyTab:
+		f.leave()
+		f.focusField(f.step(1))
+		return "", nil
+
+	case msg.Type == tea.KeyShiftTab:
+		f.leave()
+		f.focusField(f.step(-1))
+		return "", nil
+
+	case msg.Type == tea.KeyEnter:
+		switch {
+		case f.focusIdx == fieldClient && f.showClientDrop:
+			f.applyClientSelection()
+			f.focusField(f.step(1))
+			return "", nil
+		case f.focusIdx == fieldProject && f.showProjectDrop:
+			f.applyProjectSelection()
+			f.focusField(f.step(1))
+			return "", nil
+		case f.focusIdx == fieldCancel:
+			return formCancel, nil
+		case f.focusIdx == fieldDelete:
+			return formDelete, nil
+		}
+		f.leave()
+		return formSubmit, nil
+
+	case key.Matches(msg, dropdownUp), key.Matches(msg, dropdownDown):
+		up := key.Matches(msg, dropdownUp)
+		switch f.focusIdx {
+		case fieldClient:
+			f.clientSel = moveSel(f.clientSel, len(f.clientMatches), up, f.showClientDrop)
+			f.showClientDrop = len(f.clientMatches) > 0
+		case fieldProject:
+			f.projectSel = moveSel(f.projectSel, len(f.projectMatches), up, f.showProjectDrop)
+			f.showProjectDrop = len(f.projectMatches) > 0
+		}
+		return "", nil
+	}
+
+	if msg.String() == " " {
+		switch f.focusIdx {
+		case fieldInvoiced, fieldPaid:
+			f.toggleBilling(f.focusIdx)
+			return "", nil
+		case fieldSave:
+			return formSubmit, nil
+		case fieldCancel:
+			return formCancel, nil
+		case fieldDelete:
+			return formDelete, nil
+		}
+	}
+
+	idx := f.focusIdx
+	if idx >= fieldInputs {
+		return "", nil
+	}
+	before := f.inputs[idx].Value()
+	f.inputs[idx], cmd = f.inputs[idx].Update(msg)
+	if f.inputs[idx].Value() == before {
+		return "", cmd
+	}
+	delete(f.errs, idx)
+	switch idx {
+	case fieldClient:
+		f.clientID = 0
+		f.clearProject()
+		f.rebuildClientMatches()
+		f.rebuildProjectMatches()
+		f.showClientDrop = strings.TrimSpace(f.inputs[fieldClient].Value()) != "" && len(f.clientMatches) > 0
+	case fieldProject:
+		f.projectID = 0
+		f.rebuildProjectMatches()
+		f.showProjectDrop = strings.TrimSpace(f.inputs[fieldProject].Value()) != "" && len(f.projectMatches) > 0
+	}
+	return "", cmd
+}
+
+// moveSel moves a suggestion selection up or down. The first press only
+// opens the suggestions.
+func moveSel(sel, n int, up, open bool) int {
+	switch {
+	case !open || n == 0:
+		return min(sel, max(0, n-1))
+	case up:
+		return max(0, sel-1)
+	default:
+		return min(n-1, sel+1)
+	}
+}
+
+// ── Values ────────────────────────────────────────────────────────────────────
+
+// timerFormValues is a timer form's fields, read and checked.
+type timerFormValues struct {
+	task, clientName, projectName, notes string
+	clientID, projectID                  int64
+	// start is when the entry began (now when a new timer's Start is
+	// blank); end is when it ended, nil while it runs.
+	start time.Time
+	end   *time.Time
+	// Billing, for Edit entry.
+	invoiced, paid bool
+}
+
+// validateTimerForm reads f's fields at now. errs maps each field that
+// needs fixing to why; v is only complete when errs is empty.
+func validateTimerForm(f timerForm, now time.Time) (v timerFormValues, errs fieldErrors) {
+	errs = fieldErrors{}
+	task := f.inputs[fieldTask].Value()
+	v.clientName = strings.TrimSpace(f.inputs[fieldClient].Value())
+	v.projectName = strings.TrimSpace(f.inputs[fieldProject].Value())
+	v.clientID, v.projectID = f.clientID, f.projectID
+	if v.clientName == "" && v.projectName == "" {
+		if q := quickadd.Parse(task); q.Placed() {
+			task, v.clientName, v.projectName = q.Task, q.Client, q.Project
+			v.clientID, v.projectID = 0, 0
+		}
+	}
+	v.task = strings.TrimSpace(task)
+	if v.task == "" {
+		errs[fieldTask] = errTaskRequired
+	}
+	v.notes = strings.TrimSpace(f.inputs[fieldNotes].Value())
+	v.invoiced, v.paid = f.invoiced, f.paid
+
+	startText := strings.TrimSpace(f.inputs[fieldStart].Value())
+	startNow := startText == "" || strings.EqualFold(startText, "now")
+	startOK := false
+	switch {
+	case startText == "" && f.entryID != 0:
+		errs[fieldStart] = errStartRequired
+	case startNow:
+		v.start, startOK = now, true
+	default:
+		t, ok := parseFormTime(startText, now)
+		switch {
+		case !ok:
+			errs[fieldStart] = errTimeFormat
+		case t.After(now):
+			errs[fieldStart] = errStartFuture
+		default:
+			v.start, startOK = t, true
+		}
+	}
+
+	endText := strings.TrimSpace(f.inputs[fieldEnd].Value())
+	switch {
+	case endText == "":
+		if f.entryID != 0 && !f.running {
+			errs[fieldEnd] = errEndRequired
+		}
+	case f.entryID == 0 && startNow:
+		errs[fieldEnd] = errEndNeedsStart
+	default:
+		t, ok := parseFormTime(endText, now)
+		switch {
+		case !ok:
+			errs[fieldEnd] = errTimeFormat
+		case t.After(now):
+			errs[fieldEnd] = errEndFuture
+		case startOK && t.Before(v.start):
+			errs[fieldEnd] = errEndBeforeStart
+		default:
+			v.end = &t
+		}
+	}
+
+	if f.entryID != 0 && v.invoiced && endText == "" {
+		errs[fieldInvoiced] = errInvoiceRunning
+	}
+	return v, errs
+}
+
+// parseFormTime reads a typed time: "now", the CLI's formats (RFC3339 or
+// local "2006-01-02 15:04"), a date with a 12-hour time, or a time alone
+// ("9:05 AM", "17:30"), which means today.
+func parseFormTime(s string, now time.Time) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if strings.EqualFold(s, "now") {
+		return now, true
+	}
+	if t, err := model.ParseEditTime(s); err == nil {
+		return t, true
+	}
+	up := strings.ToUpper(s)
+	for _, layout := range []string{"2006-01-02 3:04 PM", "2006-01-02 3:04PM"} {
+		if t, err := time.ParseInLocation(layout, up, time.Local); err == nil {
+			return t, true
+		}
+	}
+	for _, layout := range []string{"15:04", "3:04 PM", "3:04PM", "3 PM", "3PM"} {
+		if t, err := time.ParseInLocation(layout, up, time.Local); err == nil {
+			day := now.Local()
+			return time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, time.Local), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// submitEditEntryCmd finds or creates the client and project, then writes
+// v to the entry entryID. Timers and Reports both save Edit entry with it;
+// extra are the caller's reloads, run with the "Entry updated" status.
+func submitEditEntryCmd(database *db.DB, entryID int64, v timerFormValues, extra ...tea.Cmd) tea.Cmd {
+	return func() tea.Msg {
+		resolvedProjectID, err := database.ResolveOrCreateProject(v.clientID, v.clientName, v.projectID, v.projectName)
+		if err != nil {
+			return ErrMsg(err.Error())
+		}
+		entries, err := database.ListEntries(0, "", "", true)
+		if err != nil {
+			return ErrMsg(err.Error())
+		}
+		var target *model.Entry
+		for _, e := range entries {
+			if e.ID == entryID {
+				target = e
+				break
+			}
+		}
+		if target == nil {
+			return ErrMsg("Entry not found")
+		}
+		target.Task = v.task
+		target.Notes = v.notes
+		target.StartTime = v.start
+		target.EndTime = v.end
+		target.Invoiced, target.Paid = v.invoiced, v.paid
+		if resolvedProjectID > 0 {
+			target.ProjectID = resolvedProjectID
+		}
+		if err := database.UpdateEntry(target); err != nil {
+			return ErrMsg(err.Error())
+		}
+		batch := make(tea.BatchMsg, 0, len(extra)+2)
+		batch = append(batch, RunningChangedCmd())
+		batch = append(batch, extra...)
+		batch = append(batch, StatusCmd("Entry updated"))
+		return batch
+	}
+}
+
+// ── View ──────────────────────────────────────────────────────────────────────
+
+// view draws the form as a modal for a body w×h. saveLabel is "Save &
+// start" for a new timer and "Save" for an edit.
+func (f timerForm) view(w, h int, saveLabel string) []string {
+	sw := stripWidth(modalInner(theme.ModalWidth, w))
+	field := func(label string, idx int) modalField {
+		return modalField{
+			label:   label,
+			focused: f.focusIdx == idx,
+			mark:    f.focusIdx == idx,
+			strip:   true,
+			value:   stripInput(f.inputs[idx], sw),
+			err:     f.errs[idx],
+		}
+	}
+	task := field("Task", fieldTask)
+	client := field("Client", fieldClient)
+	if f.focusIdx == fieldClient && f.showClientDrop && len(f.clientMatches) > 0 {
+		client.under = suggestions(f.clientMatches, f.clientSel, sw)
+	}
+	project := field("Project", fieldProject)
+	if f.focusIdx == fieldProject && f.showProjectDrop && len(f.projectMatches) > 0 {
+		project.under = suggestions(f.projectMatches, f.projectSel, sw)
+	}
+	start, end, notes := field("Start", fieldStart), field("End", fieldEnd), field("Notes", fieldNotes)
+	save := modalButton{label: saveLabel, kind: buttonPrimary, focused: f.focusIdx == fieldSave}
+	cancel := modalButton{label: "Cancel", kind: buttonSecondary, focused: f.focusIdx == fieldCancel}
+
+	fm := formModal{left: []modalButton{save, cancel}, hint: "tab next · esc close"}
+	if f.entryID == 0 {
+		fm.title = "New timer"
+		task.hint = "end it with @client/project to fill both"
+		start.hint = "or a past time like 9:05 AM, with an End"
+		fm.fields = []modalField{task, client, project, notes, start, end}
+		return fm.render(w, h)
+	}
+	fm.title = "Edit entry"
+	billing := modalField{
+		label:   "Billing",
+		focused: f.focusIdx == fieldInvoiced || f.focusIdx == fieldPaid,
+		value:   toggle("Invoiced", f.invoiced, f.focusIdx == fieldInvoiced) + blankLine(3) + toggle("Paid", f.paid, f.focusIdx == fieldPaid),
+		err:     f.errs[fieldInvoiced],
+		hint:    "space toggles",
+	}
+	fm.fields = []modalField{task, client, project, start, end, notes, billing}
+	if f.canDelete {
+		fm.right = []modalButton{{label: "Delete entry", kind: buttonDanger, focused: f.focusIdx == fieldDelete}}
+		fm.hint = ""
+	}
+	return fm.render(w, h)
+}
+
+// formHelp is the key line for a timer form.
+func (f timerForm) help(saveLabel string) []Hotkey {
+	keys := []Hotkey{{"tab", "next field"}}
+	switch f.focusIdx {
+	case fieldClient, fieldProject:
+		keys = append(keys, Hotkey{"↑↓", "suggestions"})
+	case fieldInvoiced, fieldPaid:
+		keys = append(keys, Hotkey{"space", "toggle"})
+	}
+	return append(keys, Hotkey{"enter", strings.ToLower(saveLabel)}, Hotkey{"esc", "cancel"})
+}

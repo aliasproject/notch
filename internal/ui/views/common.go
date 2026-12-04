@@ -33,6 +33,7 @@ var (
 	cBgAlt     lipgloss.Color
 	cBorder    lipgloss.Color
 	cHighlight lipgloss.Color
+	cBackdrop  lipgloss.Color
 )
 
 // ── Shared message types ──────────────────────────────────────────────────────
@@ -163,15 +164,8 @@ var (
 
 	// Forms
 	StyleFormLabel        lipgloss.Style
-	StyleFormLabelFocused lipgloss.Style
 	StyleFormInput        lipgloss.Style
 	StyleFormInputFocused lipgloss.Style
-
-	// Buttons
-	StyleButton        lipgloss.Style
-	StyleButtonPrimary lipgloss.Style
-	StyleButtonActive  lipgloss.Style
-	StyleButtonDanger  lipgloss.Style
 
 	// Panels — subtle border, no filled background
 	StylePanel        lipgloss.Style
@@ -199,6 +193,7 @@ func RefreshTheme() {
 	cBgAlt = theme.Colors.BgAlt
 	cBorder = theme.Colors.Border
 	cHighlight = theme.Colors.Highlight
+	cBackdrop = theme.Colors.Backdrop
 
 	// Every style below carries an explicit Background(cBg): each .Render() call
 	// ends with its own SGR reset, so a fragment without a background would show
@@ -233,15 +228,13 @@ func RefreshTheme() {
 
 	// Forms
 	StyleFormLabel = lipgloss.NewStyle().Foreground(cDim).Background(cBg).Width(16).PaddingRight(1)
-	StyleFormLabelFocused = lipgloss.NewStyle().Foreground(cAccent).Background(cBg).Bold(true).Width(16).PaddingRight(1)
 	StyleFormInput = lipgloss.NewStyle().
 		Foreground(cText).
 		Background(cBg).
 		Border(lipgloss.NormalBorder(), false, false, true, false).
 		BorderForeground(cBorder).
 		// BorderBackground is a separate property from Background — the
-		// border glyph itself doesn't inherit it (see renderConfirmModal's
-		// comment for the same rule), so without this the underline shows
+		// border glyph itself doesn't inherit it, so without this the underline shows
 		// the terminal's default color instead of cBg.
 		BorderBackground(cBg).
 		Width(40)
@@ -252,41 +245,6 @@ func RefreshTheme() {
 		BorderForeground(cPrimary).
 		BorderBackground(cBg).
 		Width(40)
-
-	// Buttons
-	StyleButton = lipgloss.NewStyle().
-		Foreground(cText).
-		Background(cSubtle).
-		Padding(0, 3).
-		Bold(true)
-	// Foreground is cBg, not cText: cPrimary/cGreen/cRed are theme accent
-	// colors, which in a pastel-on-dark theme can be close in brightness to
-	// cText (light-on-light — poor contrast, and the original bug report
-	// here). cBg is by construction the theme's darkest color, so it stays
-	// legible against an accent fill regardless of how light or dark that
-	// particular theme's accent happens to be — the same reasoning
-	// StyleButtonActive already relied on before either of these did.
-	// (A cBgAlt/cSubtle *background* was tried instead at one point, to
-	// keep cText as the button's foreground — reverted because a theme
-	// whose "elevated surface" shade sits close to cBg made the button
-	// visually blend into the page instead of reading as a button. An
-	// accent-colored fill can't have that problem: cPrimary/cGreen/cRed are
-	// never close to cBg, unlike cBgAlt in a low-elevation theme.)
-	StyleButtonPrimary = lipgloss.NewStyle().
-		Foreground(cBg).
-		Background(cPrimary).
-		Padding(0, 3).
-		Bold(true)
-	StyleButtonActive = lipgloss.NewStyle().
-		Foreground(cBg).
-		Background(cGreen).
-		Padding(0, 3).
-		Bold(true)
-	StyleButtonDanger = lipgloss.NewStyle().
-		Foreground(cBg).
-		Background(cRed).
-		Padding(0, 3).
-		Bold(true)
 
 	// Panels — subtle border, no filled background
 	StylePanel = lipgloss.NewStyle().
@@ -383,16 +341,6 @@ func formatNoteDetail(notes string, width int) string {
 	return StyleTableRow.Render(truncate(notes, max))
 }
 
-func renderConfirmDelete(target string, _ int) string {
-	// Plain "\n" join, not lipgloss.JoinVertical: JoinVertical pads shorter
-	// lines to the width of the widest one using *unstyled* spaces, which
-	// would punch a hole in the background between these lines of differing
-	// width. The outer content column (see app.go) fills the rest correctly.
-	return StyleDanger.Bold(true).Render("Delete "+target+"?") + "\n\n" +
-		StyleMuted.Render("This cannot be undone.") + "\n\n" +
-		StyleHelp.Render("y  confirm    esc  cancel")
-}
-
 // ── Modal overlay ─────────────────────────────────────────────────────────────
 //
 // Neither bubbletea nor lipgloss ships a modal/dialog widget — this is the
@@ -401,27 +349,6 @@ func renderConfirmDelete(target string, _ int) string {
 // given position. ansi.Cut is escape-code-aware (unlike a raw string slice),
 // so cutting a styled background line mid-run doesn't corrupt its color
 // codes on either side of the pasted box.
-
-// renderConfirmModal renders a small bordered "are you sure?" dialog meant to
-// be composited over a view with centerOverlay, rather than replacing that
-// view's content outright — the table (or form) stays visible around it.
-func renderConfirmModal(title string) string {
-	content := StyleDanger.Bold(true).Render(title) + "\n\n" +
-		StyleMuted.Render("This cannot be undone.") + "\n\n" +
-		StyleHelp.Render("y  confirm    esc  cancel")
-	return lipgloss.NewStyle().
-		Background(cBg).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(cRed).
-		// BorderBackground is a separate property from Background — the
-		// border glyphs don't inherit it, so without this the box's own
-		// border cells show the terminal's default color (see the footer
-		// border comment in app.go for the same rule).
-		BorderBackground(cBg).
-		Width(44).
-		Padding(2, 4).
-		Render(content)
-}
 
 // overlay composites fg on top of bg at the given (col, row) cell offset.
 // bg lines shorter than col are padded with plain spaces first; fg rows past

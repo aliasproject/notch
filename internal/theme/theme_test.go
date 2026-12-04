@@ -95,7 +95,8 @@ func TestLoadFrom_AllKnownKeys(t *testing.T) {
 		"bg=#999999\n"+
 		"bg_alt=#aaaaaa\n"+
 		"border=#bbbbbb\n"+
-		"highlight=#cccccc\n")
+		"highlight=#cccccc\n"+
+		"backdrop=#dddddd\n")
 
 	p := LoadFrom(path)
 	want := Palette{
@@ -103,6 +104,7 @@ func TestLoadFrom_AllKnownKeys(t *testing.T) {
 		Warning: "#444444", Danger: "#555555", Text: "#666666",
 		Dim: "#777777", Subtle: "#888888", Bg: "#999999",
 		BgAlt: "#aaaaaa", Border: "#bbbbbb", Highlight: "#cccccc",
+		Backdrop: "#dddddd",
 	}
 	if p != want {
 		t.Errorf("LoadFrom = %+v, want %+v", p, want)
@@ -235,6 +237,9 @@ func TestPaletteFromOSTheme_RichFormatUsesNamedShades(t *testing.T) {
 		Subtle: "#8a9aa6", Border: "#5f6468", BgAlt: "#252e35",
 		Success: "#99c2ed", Warning: "#a4cbf7", Danger: "#c79ea9",
 		Accent: "#9dc6e9", Highlight: "#afcfff",
+		// No backdrop key: border mixed 60% over bg, about Default's
+		// #3E464C.
+		Backdrop: "#3e454a",
 	}
 	if p != want {
 		t.Errorf("paletteFromOSTheme = %+v, want %+v", p, want)

@@ -44,8 +44,7 @@ func forceTrueColor(t *testing.T) {
 // repeatedly: lipgloss.JoinHorizontal/JoinVertical auto-pad a block that's
 // shorter than its neighbors with genuinely unstyled blank runs, which show
 // the terminal's own default color instead of the app's background once
-// concatenated with properly-styled fragments (see padCellToTwoLines and
-// renderConfirmModal's BorderBackground comment for the two variants of it).
+// concatenated with properly-styled fragments (see padCellToTwoLines).
 //
 // It takes a render callback rather than an already-rendered string:
 // SetColorProfile only affects .Render() calls made after it, so the target
@@ -299,70 +298,6 @@ func withTestPalette(t *testing.T, p theme.Palette) {
 	})
 	theme.Colors = p
 	RefreshTheme()
-}
-
-// TestButtonStyles_TextStaysLegibleAgainstAccentFill guards against two bugs
-// found in the same session: StyleButtonPrimary originally paired a light
-// accent fill with light (cText) button text — legible only when the theme's
-// accent happened to be darker than its text color, which pastel-on-dark
-// themes routinely aren't. The fix mirrors StyleButtonActive's already-
-// working pattern (accent background + cBg foreground) rather than
-// swapping in a different *background* (e.g. cBgAlt): cBg is the one color a
-// theme is guaranteed to keep far from every accent color (an accent that
-// didn't contrast with the base background would make the whole desktop
-// theme illegible, not just this button), where a "slightly elevated
-// surface" shade like cBgAlt is not guaranteed to be far from cBg itself.
-func TestButtonStyles_TextStaysLegibleAgainstAccentFill(t *testing.T) {
-	// A pastel-on-dark palette where every accent sits close in brightness
-	// to Text — exactly the case that broke the original StyleButtonPrimary.
-	withTestPalette(t, theme.Palette{
-		Primary: "#91b0de", Accent: "#9dc6e9", Success: "#99c2ed",
-		Warning: "#a4cbf7", Danger: "#c79ea9", Text: "#c2d9e9",
-		Dim: "#b7d2e5", Subtle: "#899eac", Bg: "#0d171f",
-		BgAlt: "#0f1720", Border: "#5f6468", Highlight: "#afcfff",
-	})
-
-	for _, tt := range []struct {
-		name  string
-		style lipgloss.Style
-		fill  lipgloss.Color
-	}{
-		{"StyleButtonPrimary", StyleButtonPrimary, cPrimary},
-		{"StyleButtonActive", StyleButtonActive, cGreen},
-		{"StyleButtonDanger", StyleButtonDanger, cRed},
-	} {
-		if got := tt.style.GetForeground(); got != lipgloss.TerminalColor(cBg) {
-			t.Errorf("%s.GetForeground() = %v, want cBg (%v)", tt.name, got, cBg)
-		}
-		if got := tt.style.GetBackground(); got != lipgloss.TerminalColor(tt.fill) {
-			t.Errorf("%s.GetBackground() = %v, want its accent fill (%v)", tt.name, got, tt.fill)
-		}
-	}
-}
-
-// TestButtonStyles_BackgroundNeverMatchesPageBackground guards against a
-// button silently blending into the page: with the fix above in place, this
-// mostly re-confirms Primary/Active/Danger are never filled with cBg itself,
-// across a theme where the "elevated surface" shade (cBgAlt) sits close
-// enough to cBg that using it for a button (an earlier, reverted fix) would
-// have made the button hard to spot against the page.
-func TestButtonStyles_BackgroundNeverMatchesPageBackground(t *testing.T) {
-	withTestPalette(t, theme.Palette{
-		Primary: "#668691", Accent: "#afe6ea", Success: "#a3cdc8",
-		Warning: "#cdfef3", Danger: "#849d8e", Text: "#e5e4e8",
-		Dim: "#acabae", Subtle: "#5d6466", Bg: "#020d10",
-		BgAlt: "#0a0f11", Border: "#5d6466", Highlight: "#749daa",
-	})
-
-	for name, sty := range map[string]lipgloss.Style{
-		"StyleButtonPrimary": StyleButtonPrimary,
-		"StyleButtonActive":  StyleButtonActive,
-		"StyleButtonDanger":  StyleButtonDanger,
-	} {
-		if got := sty.GetBackground(); got == lipgloss.TerminalColor(cBg) {
-			t.Errorf("%s.GetBackground() = %v, matches cBg — button would be invisible against the page", name, got)
-		}
-	}
 }
 
 // The report columns reserve theme.Gutter columns for the row cursor, so

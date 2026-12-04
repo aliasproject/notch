@@ -40,6 +40,9 @@ type Palette struct {
 	BgAlt     lipgloss.Color
 	Border    lipgloss.Color
 	Highlight lipgloss.Color
+	// Backdrop is the text colour of the screen behind a modal: inactive,
+	// so it's meant to sit back, not to pass 4.5:1.
+	Backdrop lipgloss.Color
 }
 
 // Default, the built-in palette, is generated from design/tokens.json into
@@ -226,6 +229,8 @@ func (p *Palette) fieldPtr(key string) *lipgloss.Color {
 		return &p.Border
 	case "highlight":
 		return &p.Highlight
+	case "backdrop":
+		return &p.Backdrop
 	}
 	return nil
 }
@@ -387,6 +392,13 @@ func paletteFromOSTheme(kv map[string]string) (Palette, bool) {
 		*c = legible(*c, fg, 4.5, bg, string(p.BgAlt))
 	}
 	p.Border = legible(p.Border, fg, 3, bg)
+	// The screen behind a modal: the border mixed most of the way over bg,
+	// as Default's backdrop is. It's inactive text, so it isn't lifted.
+	if v, ok := pickHex(kv, "backdrop"); ok {
+		p.Backdrop = lipgloss.Color(v)
+	} else {
+		p.Backdrop = blend(bg, string(p.Border), 0.6)
+	}
 	return p, true
 }
 

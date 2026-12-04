@@ -1,0 +1,903 @@
+package views
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aliasproject/notch/internal/db"
+	"github.com/aliasproject/notch/internal/model"
+	"github.com/aliasproject/notch/internal/theme"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// Tests for the modal timer form (ALI-2616): keys, quick add, validation
+// messages tied to their fields, saving through AddEntry, the delete
+// confirm and the modal views.
+
+var (
+	keyTab      = tea.KeyMsg{Type: tea.KeyTab}
+	keyShiftTab = tea.KeyMsg{Type: tea.KeyShiftTab}
+	keyEnter    = tea.KeyMsg{Type: tea.KeyEnter}
+	keyEsc      = tea.KeyMsg{Type: tea.KeyEsc}
+	keyDown     = tea.KeyMsg{Type: tea.KeyDown}
+	keyUp       = tea.KeyMsg{Type: tea.KeyUp}
+	keySpace    = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+)
+
+func typeInto(f *timerForm, s string) {
+	for _, r := range s {
+		updateTimerFormFields(f, runeKey(r))
+	}
+}
+
+// editForm is an Edit entry form filled from e.
+func editForm(e *model.Entry, clients []*model.Client, projects []*model.Project) timerForm {
+	f := newTimerForm(clients, projects)
+	f.fill(e)
+	return f
+}
+
+// ── Keys ──────────────────────────────────────────────────────────────────────
+
+func TestTimerForm_TabOrderFollowsTheBoards(t *testing.T) {
+	walk := func(f timerForm) []int {
+		var got []int
+		for range f.order() {
+			updateTimerFormFields(&f, keyTab)
+			got = append(got, f.focusIdx)
+		}
+		return got
+	}
+	newWant := []int{fieldClient, fieldProject, fieldNotes, fieldStart, fieldEnd, fieldSave, fieldCancel, fieldTask}
+	if got := walk(newTimerForm(nil, nil)); !equalInts(got, newWant) {
+		t.Errorf("New timer tab order = %v, want %v", got, newWant)
+	}
+
+	p := mkProject(1, "Web", mkClient(1, "Acme", 0))
+	f := editForm(mkEntry(7, p, "t", time.Now().Add(-2*time.Hour), 30), nil, nil)
+	f.canDelete = true
+	editWant := []int{fieldClient, fieldProject, fieldStart, fieldEnd, fieldNotes, fieldInvoiced, fieldPaid, fieldSave, fieldCancel, fieldDelete, fieldTask}
+	if got := walk(f); !equalInts(got, editWant) {
+		t.Errorf("Edit entry tab order = %v, want %v", got, editWant)
+	}
+
+	g := newTimerForm(nil, nil)
+	updateTimerFormFields(&g, keyShiftTab)
+	if g.focusIdx != fieldCancel {
+		t.Errorf("shift+tab from Task = %d, want Cancel (%d)", g.focusIdx, fieldCancel)
+	}
+}
+
+func equalInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestTimerForm_EnterSavesFromAFieldAndPressesButtons(t *testing.T) {
+	f := newTimerForm(nil, nil)
+	typeInto(&f, "Pricing page")
+	if a, _ := updateTimerFormFields(&f, keyEnter); a != formSubmit {
+		t.Errorf("enter in Task = %q, want %q (the board's \"enter save & start\")", a, formSubmit)
+	}
+	f.focusField(fieldCancel)
+	if a, _ := updateTimerFormFields(&f, keyEnter); a != formCancel {
+		t.Errorf("enter on Cancel = %q, want %q", a, formCancel)
+	}
+	f.focusField(fieldSave)
+	if a, _ := updateTimerFormFields(&f, keySpace); a != formSubmit {
+		t.Errorf("space on Save = %q, want %q", a, formSubmit)
+	}
+	f.focusField(fieldDelete)
+	if a, _ := updateTimerFormFields(&f, keyEnter); a != formDelete {
+		t.Errorf("enter on Delete entry = %q, want %q", a, formDelete)
+	}
+	if a, _ := updateTimerFormFields(&f, keyEsc); a != formCancel {
+		t.Errorf("esc = %q, want %q", a, formCancel)
+	}
+}
+
+func TestTimerForm_SuggestionsOpenAsYouTypeAndEnterPicks(t *testing.T) {
+	clients := []*model.Client{mkClient(1, "Harbor & Pine", 0), mkClient(2, "Harbinger", 0)}
+	f := newTimerForm(clients, nil)
+	f.focusField(fieldClient)
+	if f.showClientDrop {
+		t.Fatal("suggestions shouldn't open before anything is typed")
+	}
+	typeInto(&f, "Harb")
+	if !f.showClientDrop {
+		t.Fatal("typing should open the suggestions")
+	}
+	labels := []string{}
+	for _, m := range f.clientMatches {
+		labels = append(labels, m.label)
+	}
+	if want := "+ Create “Harb”"; labels[len(labels)-1] != want {
+		t.Errorf("suggestions = %v, want them to end with %q", labels, want)
+	}
+	updateTimerFormFields(&f, keyDown)
+	if f.clientSel != 1 {
+		t.Errorf("clientSel after down = %d, want 1", f.clientSel)
+	}
+	updateTimerFormFields(&f, keyUp)
+	updateTimerFormFields(&f, keyDown)
+	if a, _ := updateTimerFormFields(&f, keyEnter); a != "" {
+		t.Fatalf("enter with suggestions open = %q, want it to pick, not save", a)
+	}
+	if f.clientID != 2 || f.inputs[fieldClient].Value() != "Harbinger" || f.focusIdx != fieldProject {
+		t.Errorf("after picking: clientID %d, Client %q, focus %d; want 2, Harbinger, Project", f.clientID, f.inputs[fieldClient].Value(), f.focusIdx)
+	}
+}
+
+func TestTimerForm_ExactMatchIsSuggestedFirst(t *testing.T) {
+	clients := []*model.Client{mkClient(1, "Harbor & Pine", 0), mkClient(2, "Harbor", 0)}
+	f := newTimerForm(clients, nil)
+	f.focusField(fieldClient)
+	typeInto(&f, "harbor")
+	updateTimerFormFields(&f, keyTab)
+	if f.clientID != 2 {
+		t.Errorf("tab after typing an exact name picked client %d, want 2 (Harbor)", f.clientID)
+	}
+}
+
+func TestTimerForm_TabWithSuggestionsClosedKeepsTheTypedName(t *testing.T) {
+	clients := []*model.Client{mkClient(1, "Acme", 0)}
+	f := newTimerForm(clients, nil)
+	f.focusField(fieldClient)
+	// Leaving an untouched Client empty mustn't pick the first client.
+	updateTimerFormFields(&f, keyTab)
+	if f.clientID != 0 || f.inputs[fieldClient].Value() != "" {
+		t.Errorf("tab through an empty Client set it to %q (id %d), want it left empty", f.inputs[fieldClient].Value(), f.clientID)
+	}
+}
+
+func TestTimerForm_QuickAddFillsClientAndProjectOnLeavingTask(t *testing.T) {
+	c := mkClient(4, "Fieldnote Studio", 95)
+	p := mkProject(9, "Brand refresh", c)
+	p.ClientID = c.ID
+	f := newTimerForm([]*model.Client{c}, []*model.Project{p})
+	typeInto(&f, "Logo explorations @fieldnote studio/brand refresh")
+	updateTimerFormFields(&f, keyTab)
+
+	if got := f.inputs[fieldTask].Value(); got != "Logo explorations" {
+		t.Errorf("Task = %q, want %q", got, "Logo explorations")
+	}
+	if f.clientID != c.ID || f.inputs[fieldClient].Value() != "Fieldnote Studio" {
+		t.Errorf("Client = %q (id %d), want the existing Fieldnote Studio", f.inputs[fieldClient].Value(), f.clientID)
+	}
+	if f.projectID != p.ID || f.inputs[fieldProject].Value() != "Brand refresh" {
+		t.Errorf("Project = %q (id %d), want the existing Brand refresh", f.inputs[fieldProject].Value(), f.projectID)
+	}
+}
+
+func TestTimerForm_QuickAddLeavesAFilledClientAlone(t *testing.T) {
+	f := newTimerForm(nil, nil)
+	f.inputs[fieldClient].SetValue("Acme")
+	typeInto(&f, "Mail bob @home")
+	updateTimerFormFields(&f, keyTab)
+	if got := f.inputs[fieldTask].Value(); got != "Mail bob @home" {
+		t.Errorf("Task = %q, want it kept as typed when Client is already filled", got)
+	}
+}
+
+func TestTimerForm_BillingToggles(t *testing.T) {
+	p := mkProject(1, "Web", mkClient(1, "Acme", 0))
+	f := editForm(mkEntry(7, p, "t", time.Now().Add(-2*time.Hour), 30), nil, nil)
+	f.focusField(fieldPaid)
+	updateTimerFormFields(&f, keySpace)
+	if !f.paid || !f.invoiced {
+		t.Errorf("space on Paid: invoiced %v, paid %v; want both ticked (paid needs invoiced)", f.invoiced, f.paid)
+	}
+	f.focusField(fieldInvoiced)
+	updateTimerFormFields(&f, keySpace)
+	if f.paid || f.invoiced {
+		t.Errorf("space on Invoiced: invoiced %v, paid %v; want both cleared", f.invoiced, f.paid)
+	}
+}
+
+func TestTimerForm_TypingClearsOnlyThatFieldsError(t *testing.T) {
+	f := newTimerForm(nil, nil)
+	f.errs = fieldErrors{fieldTask: errTaskRequired, fieldEnd: errEndBeforeStart}
+	typeInto(&f, "x")
+	if _, ok := f.errs[fieldTask]; ok {
+		t.Error("typing in Task should clear Task's error")
+	}
+	if f.errs[fieldEnd] != errEndBeforeStart {
+		t.Error("typing in Task shouldn't clear End's error")
+	}
+	// An arrow key changes nothing, so it leaves the error.
+	f.errs[fieldTask] = errTaskRequired
+	updateTimerFormFields(&f, tea.KeyMsg{Type: tea.KeyLeft})
+	if f.errs[fieldTask] != errTaskRequired {
+		t.Error("a key that doesn't change the value shouldn't clear the error")
+	}
+}
+
+// ── Validation ────────────────────────────────────────────────────────────────
+
+func TestValidateTimerForm_Messages(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	p := mkProject(1, "Web", mkClient(1, "Acme", 0))
+	stopped := mkEntry(7, p, "Logo", now.Add(-3*time.Hour), 60)
+	running := mkRunningEntry(8, p, "Logo", now.Add(-time.Hour))
+
+	cases := []struct {
+		name  string
+		form  func() timerForm
+		field int
+		want  string
+	}{
+		{"blank task", func() timerForm { return newTimerForm(nil, nil) }, fieldTask, errTaskRequired},
+		{"start not a time", func() timerForm {
+			f := newTimerForm(nil, nil)
+			f.inputs[fieldTask].SetValue("x")
+			f.inputs[fieldStart].SetValue("yesterdayish")
+			return f
+		}, fieldStart, errTimeFormat},
+		{"start in the future", func() timerForm {
+			f := newTimerForm(nil, nil)
+			f.inputs[fieldTask].SetValue("x")
+			f.inputs[fieldStart].SetValue("1:00 PM")
+			return f
+		}, fieldStart, errStartFuture},
+		{"end in the future", func() timerForm {
+			f := newTimerForm(nil, nil)
+			f.inputs[fieldTask].SetValue("x")
+			f.inputs[fieldStart].SetValue("9:00")
+			f.inputs[fieldEnd].SetValue("2026-12-03 13:00")
+			return f
+		}, fieldEnd, errEndFuture},
+		{"end without a past start", func() timerForm {
+			f := newTimerForm(nil, nil)
+			f.inputs[fieldTask].SetValue("x")
+			f.inputs[fieldEnd].SetValue("11:00")
+			return f
+		}, fieldEnd, errEndNeedsStart},
+		{"end before start", func() timerForm {
+			f := newTimerForm(nil, nil)
+			f.inputs[fieldTask].SetValue("x")
+			f.inputs[fieldStart].SetValue("11:00 AM")
+			f.inputs[fieldEnd].SetValue("10:30 AM")
+			return f
+		}, fieldEnd, errEndBeforeStart},
+		{"edit: start cleared", func() timerForm {
+			f := editForm(stopped, nil, nil)
+			f.inputs[fieldStart].SetValue("")
+			return f
+		}, fieldStart, errStartRequired},
+		{"edit: end cleared on a stopped entry", func() timerForm {
+			f := editForm(stopped, nil, nil)
+			f.inputs[fieldEnd].SetValue("")
+			return f
+		}, fieldEnd, errEndRequired},
+		{"edit: invoicing a running entry", func() timerForm {
+			f := editForm(running, nil, nil)
+			f.invoiced = true
+			return f
+		}, fieldInvoiced, errInvoiceRunning},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, errs := validateTimerForm(c.form(), now)
+			if errs[c.field] != c.want {
+				t.Errorf("errs = %v, want %q on field %d", errs, c.want, c.field)
+			}
+			if len(errs) != 1 {
+				t.Errorf("errs = %v, want only that one", errs)
+			}
+		})
+	}
+}
+
+func TestValidateTimerForm_CountsEveryFieldAtOnce(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	f := newTimerForm(nil, nil)
+	f.inputs[fieldStart].SetValue("soon")
+	_, errs := validateTimerForm(f, now)
+	if len(errs) != 2 || errs[fieldTask] != errTaskRequired || errs[fieldStart] != errTimeFormat {
+		t.Errorf("errs = %v, want Task and Start", errs)
+	}
+	if FixingText(len(errs)) != "2 fields need fixing" || FixingText(1) != "1 field needs fixing" {
+		t.Errorf("FixingText = %q / %q", FixingText(len(errs)), FixingText(1))
+	}
+}
+
+func TestValidateTimerForm_ValidValues(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	f := newTimerForm(nil, nil)
+	f.inputs[fieldTask].SetValue("Logo @Fieldnote Studio/Brand refresh")
+	f.inputs[fieldNotes].SetValue(" Three directions ")
+	f.inputs[fieldStart].SetValue("9:05 am")
+	v, errs := validateTimerForm(f, now)
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v, want none", errs)
+	}
+	if want := time.Date(2026, 12, 3, 9, 5, 0, 0, time.Local); !v.start.Equal(want) || v.end != nil {
+		t.Errorf("start %v, end %v; want %v and running", v.start, v.end, want)
+	}
+	if v.task != "Logo" || v.clientName != "Fieldnote Studio" || v.projectName != "Brand refresh" || v.notes != "Three directions" {
+		t.Errorf("values = %+v, want the quick add read and notes trimmed", v)
+	}
+
+	blank := newTimerForm(nil, nil)
+	blank.inputs[fieldTask].SetValue("x")
+	if v, _ := validateTimerForm(blank, now); !v.start.Equal(now) {
+		t.Errorf("a blank Start = %v, want now (%v)", v.start, now)
+	}
+}
+
+func TestParseFormTime(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
+	for in, want := range map[string]time.Time{
+		"now":                now,
+		"2026-12-02 17:30":   time.Date(2026, 12, 2, 17, 30, 0, 0, time.Local),
+		"2026-12-02 5:30 PM": time.Date(2026, 12, 2, 17, 30, 0, 0, time.Local),
+		"9:05 AM":            time.Date(2026, 12, 3, 9, 5, 0, 0, time.Local),
+		"9:05am":             time.Date(2026, 12, 3, 9, 5, 0, 0, time.Local),
+		"17:30":              time.Date(2026, 12, 3, 17, 30, 0, 0, time.Local),
+		"3 pm":               time.Date(2026, 12, 3, 15, 0, 0, 0, time.Local),
+	} {
+		got, ok := parseFormTime(in, now)
+		if !ok || !got.Equal(want) {
+			t.Errorf("parseFormTime(%q) = %v, %v; want %v", in, got, ok, want)
+		}
+	}
+	if _, ok := parseFormTime("half nine", now); ok {
+		t.Error("parseFormTime should refuse text that isn't a time")
+	}
+}
+
+// ── Saving ────────────────────────────────────────────────────────────────────
+
+// newTimersOn is a Timers tab on d with a New timer form open.
+func newTimersOn(t *testing.T, d *db.DB) TimersModel {
+	t.Helper()
+	clients, _ := d.ListClients()
+	projects, _ := d.ListProjects(0)
+	m := NewTimers(d)
+	m.SetSize(100, 30)
+	return m.handleOpenForm(openFormMsg{clients: clients, projects: projects})
+}
+
+func runCmd(t *testing.T, cmd tea.Cmd) []tea.Msg {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("want a cmd")
+	}
+	var out []tea.Msg
+	var walk func(tea.Msg)
+	walk = func(msg tea.Msg) {
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				if c != nil {
+					walk(c())
+				}
+			}
+			return
+		}
+		out = append(out, msg)
+	}
+	walk(cmd())
+	return out
+}
+
+func TestSubmitForm_NewTimerSavesNotesAndSelectsIt(t *testing.T) {
+	d := newTestDB(t)
+	m := newTimersOn(t, d)
+	m.form.inputs[fieldTask].SetValue("Logo explorations @Fieldnote Studio/Brand refresh")
+	m.form.inputs[fieldNotes].SetValue("Three directions, one to keep.")
+
+	got, cmd := m.submitForm(time.Now())
+	if got.mode != timersModeList || len(got.form.errs) != 0 {
+		t.Fatalf("mode %v, errs %v; want the list and no errors", got.mode, got.form.errs)
+	}
+	var started *timerStartedMsg
+	status := ""
+	for _, msg := range runCmd(t, cmd) {
+		switch msg := msg.(type) {
+		case timerStartedMsg:
+			started = &msg
+		case StatusMsg:
+			status = string(msg)
+		}
+	}
+	e, _ := d.GetRunningEntry()
+	if e == nil || e.Task != "Logo explorations" || e.Notes != "Three directions, one to keep." {
+		t.Fatalf("running entry = %+v, want the task with its notes", e)
+	}
+	if e.Project == nil || e.Project.Name != "Brand refresh" || e.Project.Client == nil || e.Project.Client.Name != "Fieldnote Studio" {
+		t.Errorf("entry placed in %+v, want Fieldnote Studio › Brand refresh", e.Project)
+	}
+	if started == nil || started.id != e.ID {
+		t.Errorf("timerStartedMsg = %+v, want the new entry's ID %d", started, e.ID)
+	}
+	if status != "Timer started" {
+		t.Errorf("status = %q, want %q", status, "Timer started")
+	}
+}
+
+func TestSubmitForm_PastStartStopsTheRunningTimerThere(t *testing.T) {
+	d := newTestDB(t)
+	now := time.Now()
+	old, err := d.AddEntry(mustUncategorized(t, d), "Earlier", "", now.Add(-2*time.Hour), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTimersOn(t, d)
+	start := now.Add(-30 * time.Minute).Truncate(time.Minute)
+	m.form.inputs[fieldTask].SetValue("Later")
+	m.form.inputs[fieldStart].SetValue(start.Format("2006-01-02 15:04"))
+	_, cmd := m.submitForm(now)
+	runCmd(t, cmd)
+
+	entries, _ := d.ListEntries(0, "", "", true)
+	for _, e := range entries {
+		if e.ID == old.ID && (e.EndTime == nil || !e.EndTime.Equal(start)) {
+			t.Errorf("the running timer ended at %v, want the new start %v", e.EndTime, start)
+		}
+	}
+	if r, _ := d.GetRunningEntry(); r == nil || r.Task != "Later" || !r.StartTime.Equal(start) {
+		t.Errorf("running = %+v, want Later from %v", r, start)
+	}
+}
+
+func mustUncategorized(t *testing.T, d *db.DB) int64 {
+	t.Helper()
+	id, err := d.EnsureUncategorizedProject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestSubmitForm_StartBeforeTheRunningTimerIsAStartError(t *testing.T) {
+	d := newTestDB(t)
+	now := time.Now()
+	if _, err := d.AddEntry(mustUncategorized(t, d), "Running", "", now.Add(-time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
+	m := newTimersOn(t, d)
+	m.form.inputs[fieldTask].SetValue("Too early @Brand New Co")
+	m.form.inputs[fieldStart].SetValue(now.Add(-2 * time.Hour).Format("2006-01-02 15:04"))
+
+	got, cmd := m.submitForm(now)
+	if cmd != nil || got.mode != timersModeNew {
+		t.Fatalf("mode %v, cmd %v; want the form kept open and nothing run", got.mode, cmd)
+	}
+	if got.form.errs[fieldStart] != errRunningLater || got.FieldErrors() != 1 {
+		t.Errorf("errs = %v, want %q on Start", got.form.errs, errRunningLater)
+	}
+	clients, _ := d.ListClients()
+	for _, c := range clients {
+		if c.Name == "Brand New Co" {
+			t.Error("a refused start created its client")
+		}
+	}
+}
+
+func TestSubmitForm_StartAndEndAddAFinishedEntry(t *testing.T) {
+	d := newTestDB(t)
+	now := time.Now()
+	running, err := d.AddEntry(mustUncategorized(t, d), "Running", "", now.Add(-time.Hour), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTimersOn(t, d)
+	start, end := now.Add(-5*time.Hour).Truncate(time.Minute), now.Add(-4*time.Hour).Truncate(time.Minute)
+	m.form.inputs[fieldTask].SetValue("Call")
+	m.form.inputs[fieldStart].SetValue(start.Format("2006-01-02 15:04"))
+	m.form.inputs[fieldEnd].SetValue(end.Format("2006-01-02 15:04"))
+	_, cmd := m.submitForm(now)
+	status := ""
+	for _, msg := range runCmd(t, cmd) {
+		if s, ok := msg.(StatusMsg); ok {
+			status = string(s)
+		}
+	}
+	if status != "Entry added" {
+		t.Errorf("status = %q, want %q", status, "Entry added")
+	}
+	if r, _ := d.GetRunningEntry(); r == nil || r.ID != running.ID {
+		t.Errorf("running = %+v, want the earlier timer left running", r)
+	}
+}
+
+func TestSubmitForm_InvalidFormTouchesNothing(t *testing.T) {
+	d := newTestDB(t)
+	m := newTimersOn(t, d)
+	got, cmd := m.submitForm(time.Now())
+	if cmd != nil || got.mode != timersModeNew || got.form.errs[fieldTask] != errTaskRequired {
+		t.Errorf("mode %v, cmd %v, errs %v; want the form open with Task's error", got.mode, cmd, got.form.errs)
+	}
+	if entries, _ := d.ListEntries(0, "", "", true); len(entries) != 0 {
+		t.Errorf("entries = %v, want none", entries)
+	}
+}
+
+func TestSubmitForm_DBErrorGoesToTheStatusLine(t *testing.T) {
+	d := newTestDB(t)
+	m := newTimersOn(t, d)
+	m.form.inputs[fieldTask].SetValue("Do work")
+	d.Close()
+	got, cmd := m.submitForm(time.Now())
+	if got.mode != timersModeNew {
+		t.Errorf("mode = %v, want the form kept open", got.mode)
+	}
+	if msgs := runCmd(t, cmd); len(msgs) != 1 {
+		t.Errorf("msgs = %v, want one ErrMsg", msgs)
+	} else if _, ok := msgs[0].(ErrMsg); !ok {
+		t.Errorf("msg = %T, want ErrMsg", msgs[0])
+	}
+}
+
+func TestSubmitForm_EditSavesTimesAndBilling(t *testing.T) {
+	d := newTestDB(t)
+	c, _ := d.CreateClient("Acme", 0)
+	p, _ := d.CreateProject(c.ID, "Web")
+	now := time.Now()
+	e, err := d.AddEntry(p.ID, "original", "", now.Add(-3*time.Hour), ptrTime(now.Add(-2*time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewTimers(d)
+	m.SetSize(100, 30)
+	m = m.setEntries(mustLoadEntries(d), e.ID)
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	if m.mode != timersModeEdit || !m.form.canDelete {
+		t.Fatalf("mode %v, canDelete %v; want Edit entry with Delete entry", m.mode, m.form.canDelete)
+	}
+	start := now.Add(-4 * time.Hour).Truncate(time.Minute)
+	m.form.inputs[fieldTask].SetValue("Updated task")
+	m.form.inputs[fieldStart].SetValue(start.Format("2006-01-02 15:04"))
+	m.form.invoiced, m.form.paid = true, true
+
+	got, cmd := m.submitForm(now)
+	if got.mode != timersModeList {
+		t.Fatalf("mode = %v, errs = %v", got.mode, got.form.errs)
+	}
+	runCmd(t, cmd)
+	entries, _ := d.ListEntries(0, "", "", true)
+	if len(entries) != 1 || entries[0].Task != "Updated task" || !entries[0].StartTime.Equal(start) || !entries[0].Invoiced || !entries[0].Paid {
+		t.Errorf("entry after edit = %+v, want the new task, start and billing", entries[0])
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestSubmitEditEntryCmd_Errors(t *testing.T) {
+	d := newTestDB(t)
+	v := timerFormValues{task: "x", start: time.Now().Add(-time.Hour)}
+	if msgs := runCmd(t, submitEditEntryCmd(d, 999, v)); len(msgs) != 1 || msgs[0] != ErrMsg("Entry not found") {
+		t.Errorf("missing entry: msgs = %v, want Entry not found", msgs)
+	}
+	e, _ := d.AddEntry(mustUncategorized(t, d), "t", "", time.Now().Add(-time.Hour), nil)
+	v.projectID = 99999 // the foreign key fails
+	if msgs := runCmd(t, submitEditEntryCmd(d, e.ID, v)); len(msgs) != 1 {
+		t.Errorf("bad project: msgs = %v, want one ErrMsg", msgs)
+	} else if _, ok := msgs[0].(ErrMsg); !ok {
+		t.Errorf("bad project: msg = %T, want ErrMsg", msgs[0])
+	}
+}
+
+func TestStartCmd_UsesOneWriteAndSelectsTheNewEntry(t *testing.T) {
+	d := newTestDB(t)
+	pid := mustUncategorized(t, d)
+	old, _ := d.AddEntry(pid, "Old", "", time.Now().Add(-time.Hour), nil)
+	m := NewTimers(d)
+	var started *timerStartedMsg
+	for _, msg := range runCmd(t, m.startCmd(pid, "Resumed")) {
+		if s, ok := msg.(timerStartedMsg); ok {
+			started = &s
+		}
+	}
+	r, _ := d.GetRunningEntry()
+	if r == nil || r.Task != "Resumed" || started == nil || started.id != r.ID {
+		t.Fatalf("running %+v, started %+v; want Resumed running and selected", r, started)
+	}
+	entries, _ := d.ListEntries(0, "", "", true)
+	for _, e := range entries {
+		if e.ID == old.ID && (e.EndTime == nil || !e.EndTime.Equal(r.StartTime)) {
+			t.Errorf("the old timer ended at %v, want the new start %v", e.EndTime, r.StartTime)
+		}
+	}
+}
+
+// ── Delete confirm ────────────────────────────────────────────────────────────
+
+func confirmTimers(t *testing.T) (TimersModel, *db.DB, *model.Entry) {
+	t.Helper()
+	d := newTestDB(t)
+	pid := mustUncategorized(t, d)
+	now := time.Now()
+	e, _ := d.AddEntry(pid, "Logo explorations", "", now.Add(-3*time.Hour), ptrTime(now.Add(-90*time.Minute)))
+	if _, err := d.AddEntry(pid, "Other", "", now.Add(-5*time.Hour), ptrTime(now.Add(-4*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	m := NewTimers(d)
+	m.SetSize(100, 30)
+	m = m.setEntries(mustLoadEntries(d), e.ID)
+	return m, d, e
+}
+
+func TestConfirm_KeepItHasTheFocusFirst(t *testing.T) {
+	m, d, _ := confirmTimers(t)
+	m, _ = m.updateList(runeKey('d'))
+	if m.mode != timersModeConfirmDelete || m.deleteFocused {
+		t.Fatalf("mode %v, deleteFocused %v; want the confirm with Keep it focused", m.mode, m.deleteFocused)
+	}
+	got, cmd := m.updateConfirm(keyEnter)
+	if got.mode != timersModeList || cmd != nil {
+		t.Errorf("enter on Keep it: mode %v, cmd %v; want the list and nothing deleted", got.mode, cmd)
+	}
+	if entries, _ := d.ListEntries(0, "", "", true); len(entries) != 2 {
+		t.Errorf("entries = %d, want 2", len(entries))
+	}
+}
+
+func TestConfirm_TabThenEnterDeletesTheNamedEntry(t *testing.T) {
+	m, d, e := confirmTimers(t)
+	m, _ = m.updateList(runeKey('d'))
+	m.cursor = 1 // a reload moving the cursor mustn't change what's deleted
+	m, _ = m.updateConfirm(keyTab)
+	if !m.deleteFocused {
+		t.Fatal("tab should focus Delete")
+	}
+	_, cmd := m.updateConfirm(keyEnter)
+	runCmd(t, cmd)
+	entries, _ := d.ListEntries(0, "", "", true)
+	if len(entries) != 1 || entries[0].ID == e.ID {
+		t.Errorf("entries = %+v, want only the other entry left", entries)
+	}
+}
+
+func TestConfirm_YDeletesAndOtherKeysDoNothing(t *testing.T) {
+	m, d, _ := confirmTimers(t)
+	m, _ = m.updateList(runeKey('d'))
+	if got, cmd := m.updateConfirm(runeKey('x')); got.mode != timersModeConfirmDelete || cmd != nil {
+		t.Errorf("x: mode %v, cmd %v; want nothing to happen", got.mode, cmd)
+	}
+	_, cmd := m.updateConfirm(runeKey('y'))
+	runCmd(t, cmd)
+	if entries, _ := d.ListEntries(0, "", "", true); len(entries) != 1 {
+		t.Errorf("entries = %d, want 1 after y", len(entries))
+	}
+}
+
+func TestConfirm_FromTheEditFormKeepGoesBackToIt(t *testing.T) {
+	m, _, e := confirmTimers(t)
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	m.form.focusField(fieldDelete)
+	m, _ = m.updateForm(keyEnter)
+	if m.mode != timersModeConfirmDelete || m.deleteID != e.ID || !m.deleteFromForm {
+		t.Fatalf("mode %v, deleteID %d; want the confirm for entry %d", m.mode, m.deleteID, e.ID)
+	}
+	m, _ = m.updateConfirm(keyEsc)
+	if m.mode != timersModeEdit {
+		t.Errorf("esc from the form's confirm: mode %v, want back to Edit entry", m.mode)
+	}
+}
+
+// ── Views ─────────────────────────────────────────────────────────────────────
+
+func TestView_NewTimerModalOverTheDimmedList(t *testing.T) {
+	m := boardTimers(140, 36)
+	m = m.handleOpenForm(openFormMsg{})
+	forceTrueColor(t)
+	out := m.viewAt(time.Now())
+	text := plain(out)
+	for _, want := range []string{"╭─ New timer ─", "Task", "Client", "Project", "Notes", "Start", "End", "Save & start", "Cancel", "tab next · esc close", "or a past time like 9:05 AM, with an End"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("New timer modal is missing %q:\n%s", want, text)
+		}
+	}
+	// The screen behind is plain text in backdrop.
+	// (Within a step: the terminal profile rounds the colour.)
+	if got := activeForegroundAt(out, "NOW TRACKING"); !nearRGB(got, rgb(cBackdrop)) {
+		t.Errorf("text behind the modal is in %q, want backdrop %q", got, rgb(cBackdrop))
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) != m.innerHeight() {
+		t.Errorf("view is %d rows, want %d", len(lines), m.innerHeight())
+	}
+	for i, l := range lines {
+		if w := ansi.StringWidth(l); w != m.innerWidth() {
+			t.Errorf("line %d is %d cells, want %d", i, w, m.innerWidth())
+		}
+	}
+}
+
+func TestView_FocusedFieldHasTheCursorMark(t *testing.T) {
+	m := boardTimers(140, 36).handleOpenForm(openFormMsg{})
+	m.form.focusField(fieldClient)
+	for _, l := range strings.Split(plain(m.View()), "\n") {
+		if strings.Contains(l, "Task") && strings.Contains(l, theme.GlyphCursor) {
+			t.Errorf("unfocused Task has the mark: %q", l)
+		}
+		if strings.Contains(l, "Client") && !strings.Contains(l, "Client     "+theme.GlyphCursor) {
+			t.Errorf("focused Client should have the mark after its label: %q", l)
+		}
+	}
+}
+
+func TestView_EditEntryErrorSitsUnderItsField(t *testing.T) {
+	m := boardTimers(140, 36)
+	e := m.selectedEntry()
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	m.form.inputs[fieldEnd].SetValue(e.StartTime.Add(-30 * time.Minute).Format("2006-01-02 15:04"))
+	m, _ = m.submitForm(time.Now())
+	if m.FieldErrors() != 1 {
+		t.Fatalf("FieldErrors() = %d, want 1", m.FieldErrors())
+	}
+	lines := strings.Split(plain(m.View()), "\n")
+	found := false
+	for i, l := range lines[:len(lines)-1] {
+		if strings.Contains(l, "│   End ") && strings.Contains(lines[i+1], "✕ "+errEndBeforeStart) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("want %q under End:\n%s", "✕ "+errEndBeforeStart, strings.Join(lines, "\n"))
+	}
+	for _, want := range []string{"Edit entry", "Billing", "[ ] Invoiced", "[ ] Paid", "space toggles", "Delete entry"} {
+		if !strings.Contains(strings.Join(lines, "\n"), want) {
+			t.Errorf("Edit entry is missing %q", want)
+		}
+	}
+}
+
+func TestView_SuggestionsBox(t *testing.T) {
+	clients := []*model.Client{mkClient(1, "Harbor & Pine", 120)}
+	m := boardTimers(140, 36).handleOpenForm(openFormMsg{clients: clients})
+	updateTimerFormFields(&m.form, keyTab)
+	typeInto(&m.form, "Harb")
+	text := plain(m.View())
+	for _, want := range []string{"│ Harbor & Pine", "│ + Create “Harb”", "↑↓ choose · enter pick"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("suggestions are missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestView_DeleteConfirmNamesTheEntryWithItsTime(t *testing.T) {
+	m := boardTimers(140, 36)
+	e := m.selectedEntry()
+	m, _ = m.updateList(runeKey('d'))
+	text := plain(m.View())
+	detail := e.StartTime.Local().Format("Mon Jan 2") + " · " + entryTimes(e, "–")
+	for _, want := range []string{"╭─ Delete entry? ─", "“" + e.Task + "”", detail, "This can’t be undone.", "Delete", "Keep it", "y / esc"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("delete confirm is missing %q:\n%s", want, text)
+		}
+	}
+}
+
+// At the smallest terminal (64×22) the modal drops its spacing to fit, and still
+// shows every field and the buttons.
+func TestView_ModalFitsTheSmallestTerminal(t *testing.T) {
+	m := boardTimers(64, 18) // a 64×22 terminal
+	e := m.selectedEntry()
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	m.form.inputs[fieldEnd].SetValue("not a time")
+	m, _ = m.submitForm(time.Now())
+	text := plain(m.View())
+	lines := strings.Split(text, "\n")
+	if len(lines) != m.innerHeight() {
+		t.Errorf("view is %d rows, want %d", len(lines), m.innerHeight())
+	}
+	for _, want := range []string{"Edit entry", "Task", "Client", "Project", "Start", "End", "✕ Use a time like 9:05 AM or", "  09:05.", "Notes", "Billing", "Save", "Cancel", "╰"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("64×22 modal is missing %q:\n%s", want, text)
+		}
+	}
+	for i, l := range lines {
+		if w := ansi.StringWidth(l); w != m.innerWidth() {
+			t.Errorf("line %d is %d cells, want %d", i, w, m.innerWidth())
+		}
+	}
+}
+
+func TestView_ModalHasNoUnstyledCells(t *testing.T) {
+	m := boardTimers(140, 36)
+	e := m.selectedEntry()
+	m = m.handleOpenForm(openFormMsg{entryID: e.ID})
+	var got string
+	if n := unstyledCellCount(t, func() string { got = m.View(); return got }); n > 0 {
+		t.Errorf("the Edit entry modal has %d unstyled cell(s):\n%s", n, got)
+	}
+	m.form.errs = fieldErrors{fieldEnd: errEndBeforeStart}
+	if n := unstyledCellCount(t, func() string { got = m.View(); return got }); n > 0 {
+		t.Errorf("the modal with an error has %d unstyled cell(s):\n%s", n, got)
+	}
+}
+
+// A form opened before a theme switch draws its fields in the new bg_alt:
+// the input styles are set at every render, not when the form opened.
+func TestStripInput_PicksUpLiveThemeChange(t *testing.T) {
+	pal := theme.Default
+	pal.BgAlt = "#010101"
+	withTestPalette(t, pal)
+	f := newTimerForm(nil, nil)
+	f.focusField(fieldClient) // no cursor in Task's placeholder
+	forceTrueColor(t)
+	if got := activeBackgroundAt(stripInput(f.inputs[fieldTask], 40), "hat you're working on"); got != "1;1;1" {
+		t.Fatalf("before: placeholder background = %q, want 1;1;1", got)
+	}
+	pal.BgAlt = "#020202"
+	withTestPalette(t, pal)
+	if got := activeBackgroundAt(stripInput(f.inputs[fieldTask], 40), "hat you're working on"); got != "2;2;2" {
+		t.Errorf("after: placeholder background = %q, want 2;2;2", got)
+	}
+}
+
+func TestView_FirstRunHelpAndModal(t *testing.T) {
+	m := TimersModel{width: 140, height: 36}
+	if h := m.Help(); len(h) != 2 || h[0] != (Hotkey{"n", "new timer"}) || h[1] != (Hotkey{"3", "add a client first"}) {
+		t.Errorf("first-run Help() = %v", h)
+	}
+	m = m.handleOpenForm(openFormMsg{})
+	if text := plain(m.View()); !strings.Contains(text, "New timer") || !strings.Contains(text, "Press") {
+		t.Errorf("New timer on the first-run screen should sit over it:\n%s", text)
+	}
+}
+
+var fgColorRE = regexp.MustCompile(`(?:^|;)38;2;(\d+;\d+;\d+)`)
+
+// activeForegroundAt is activeBackgroundAt for the foreground.
+func activeForegroundAt(s, needle string) string {
+	fg := ""
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if loc := csiRE.FindStringSubmatchIndex(s[i:]); loc != nil && loc[0] == 0 {
+				params, final := s[i+loc[2]:i+loc[3]], s[i+loc[4]:i+loc[5]]
+				if final == "m" {
+					if params == "" || params == "0" {
+						fg = ""
+					} else if m := fgColorRE.FindStringSubmatch(params); m != nil {
+						fg = m[1]
+					}
+				}
+				i += loc[1]
+				continue
+			}
+		}
+		if strings.HasPrefix(s[i:], needle) {
+			return fg
+		}
+		i++
+	}
+	return ""
+}
+
+// nearRGB reports whether two "r;g;b" values are within one step.
+func nearRGB(a, b string) bool {
+	pa, pb := strings.Split(a, ";"), strings.Split(b, ";")
+	if len(pa) != 3 || len(pb) != 3 {
+		return false
+	}
+	for i := range pa {
+		x, _ := strconv.Atoi(pa[i])
+		y, _ := strconv.Atoi(pb[i])
+		if x-y > 1 || y-x > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// rgb is a hex colour as "r;g;b".
+func rgb(c lipgloss.Color) string {
+	v, _ := strconv.ParseUint(strings.TrimPrefix(string(c), "#"), 16, 32)
+	return fmt.Sprintf("%d;%d;%d", v>>16&0xff, v>>8&0xff, v&0xff)
+}
