@@ -67,6 +67,23 @@ func TestReport_TextAndDefaults(t *testing.T) {
 	}
 }
 
+// The text output counts entries with the right noun: "1 entry", "2 entries"
+// (ALI-2672).
+func TestReport_TextPluralisesEntries(t *testing.T) {
+	path := seedRange(t)
+	for _, tc := range []struct{ day, hours, unbilled string }{
+		{"2026-11-05", "hours\t2:00:00\t1 entry\n", "unbilled\t$170.00\t1 entry\n"},
+		{"2026-11-02", "hours\t1:15:00\t2 entries\n", "unbilled\t$106.25\t2 entries\n"},
+	} {
+		out := mustCLI(t, path, "report", "--from", tc.day, "--to", tc.day)
+		for _, want := range []string{tc.hours, tc.unbilled} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: text report missing %q:\n%s", tc.day, want, out)
+			}
+		}
+	}
+}
+
 func TestReport_RejectsBadInput(t *testing.T) {
 	path := emptyDB(t)
 	failCLI(t, path, "use either -json or --csv", "report", "-json", "--csv")
