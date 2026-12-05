@@ -77,10 +77,10 @@ func printReport(rep report.Report) {
 		span = orDots(rep.From) + " – " + orDots(rep.To)
 	}
 	fmt.Printf("range\t%s\n", span)
-	fmt.Printf("hours\t%s\t%d entries\n", formatSeconds(rep.Seconds), rep.Entries)
+	fmt.Printf("hours\t%s\t%s\n", formatSeconds(rep.Seconds), plural(int64(rep.Entries), "entry", "entries"))
 	fmt.Printf("earned\t$%.2f\tavg $%.2f/h\n", rep.Earned, rep.AverageRate)
 	fmt.Printf("outstanding\t$%.2f\n", rep.Outstanding)
-	fmt.Printf("unbilled\t$%.2f\t%d entries\n", rep.Unbilled, rep.UnbilledEntries)
+	fmt.Printf("unbilled\t$%.2f\t%s\n", rep.Unbilled, plural(int64(rep.UnbilledEntries), "entry", "entries"))
 	row := func(indent, name string, c report.Counts) {
 		fmt.Printf("%s%s\t%s\t%d/%d invoiced\t%d/%d paid\t$%.2f\n", indent, flat.Replace(name),
 			formatSeconds(c.Seconds), c.Invoiced, c.Entries, c.Paid, c.Entries, c.Earned)
