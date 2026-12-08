@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -79,8 +80,15 @@ func TestClientsLayout_140(t *testing.T) {
 		t.Errorf("pane sides at 72 and 137:\n%q", head)
 	}
 
+	// Fieldnote's hours and earnings are this month's. seedSample's
+	// Moodboard call (1:00:00, $95.00) is four days back, so it counts
+	// only when that day is still in this month.
+	monthEarned := "$237.50"
+	if now := time.Now(); now.AddDate(0, 0, -4).Month() != now.Month() {
+		monthEarned = "$142.50"
+	}
 	row := lineWith(t, lines, "▌  Fieldnote Studio")
-	if col(row, "▌") != 2 || col(row, "Fieldnote Studio") != 5 || end(row, "$95/h") != 34 || end(row, "$142.50") != 57 {
+	if col(row, "▌") != 2 || col(row, "Fieldnote Studio") != 5 || end(row, "$95/h") != 34 || end(row, monthEarned) != 57 {
 		t.Errorf("selected client row off the board's columns:\n%q", row)
 	}
 	if l := lineWith(t, lines, "1 project "); col(l, "1 project") != 5 {
@@ -97,7 +105,7 @@ func TestClientsLayout_140(t *testing.T) {
 			t.Errorf("%q at %d, want %d:\n%q", c.needle, col(l, c.needle), c.at, l)
 		}
 	}
-	if l := lineWith(t, lines, "Brand refresh"); col(l, "Brand refresh") != 75 || 72+end(string([]rune(l)[72:]), "$142.50") != 135 {
+	if l := lineWith(t, lines, "Brand refresh"); col(l, "Brand refresh") != 75 || 72+end(string([]rune(l)[72:]), monthEarned) != 135 {
 		t.Errorf("project row off the board's columns:\n%q", l)
 	}
 	keys := lines[len(lines)-1]
