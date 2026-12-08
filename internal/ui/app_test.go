@@ -598,7 +598,7 @@ func TestTabSwitch_ClosesDetails(t *testing.T) {
 func TestRenderTopBar_PillTruncatesSeconds(t *testing.T) {
 	m := sampleApp(t, 140, 40)
 	r := *m.running
-	r.StartTime = time.Now().Add(-(time.Minute + 700*time.Millisecond))
+	r.StartTime = sampleNow.Add(-(time.Minute + 700*time.Millisecond))
 	m.running = &r
 	if bar := plainText(m.renderTopBar()); !strings.Contains(bar, theme.GlyphLive+" 0:01:00 ") {
 		t.Errorf("pill should read 0:01:00 for 1m0.7s: %q", bar)

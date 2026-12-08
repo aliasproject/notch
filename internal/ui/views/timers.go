@@ -73,6 +73,7 @@ var timersKeys = timersKeyMap{
 
 type TimersModel struct {
 	db       *db.DB
+	clock    Clock
 	width    int
 	height   int
 	mode     timersMode
@@ -142,7 +143,12 @@ const (
 )
 
 func NewTimers(database *db.DB) TimersModel {
-	today := time.Now().Local().Format("2006-01-02")
+	return NewTimersAt(database, nil)
+}
+
+// NewTimersAt is NewTimers reading the time from clock (nil: time.Now).
+func NewTimersAt(database *db.DB, clock Clock) TimersModel {
+	today := clock.Now().Local().Format("2006-01-02")
 
 	// dateFilterInputWidth, not renderDateFilterBar's box width directly —
 	// see its doc comment in common.go for why they're 1 apart.
@@ -153,6 +159,7 @@ func NewTimers(database *db.DB) TimersModel {
 
 	m := TimersModel{
 		db:        database,
+		clock:     clock,
 		dateFrom:  today,
 		dateTo:    today,
 		preset:    timersPresetToday,
@@ -497,15 +504,15 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		}
 
 	case key.Matches(msg, timersKeys.Today):
-		today := time.Now().Local().Format("2006-01-02")
+		today := m.clock.Now().Local().Format("2006-01-02")
 		m.setRange(timersPresetToday, today, today)
 
 	case key.Matches(msg, timersKeys.Yesterday):
-		yesterday := time.Now().Local().AddDate(0, 0, -1).Format("2006-01-02")
+		yesterday := m.clock.Now().Local().AddDate(0, 0, -1).Format("2006-01-02")
 		m.setRange(timersPresetYesterday, yesterday, yesterday)
 
 	case key.Matches(msg, timersKeys.Week):
-		now := time.Now().Local()
+		now := m.clock.Now().Local()
 		weekday := int(now.Weekday())
 		if weekday == 0 {
 			weekday = 7
@@ -514,7 +521,7 @@ func (m TimersModel) updateList(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		m.setRange(timersPresetWeek, monday.Format("2006-01-02"), now.Format("2006-01-02"))
 
 	case key.Matches(msg, timersKeys.Month):
-		now := time.Now().Local()
+		now := m.clock.Now().Local()
 		m.setRange(timersPresetMonth, now.Format("2006-01")+"-01", now.Format("2006-01-02"))
 
 	case key.Matches(msg, timersKeys.Resume):
@@ -602,7 +609,7 @@ func (m TimersModel) updateForm(msg tea.KeyMsg) (TimersModel, tea.Cmd) {
 		m.err = ""
 		return m, nil
 	case formSubmit:
-		return m.submitForm(time.Now())
+		return m.submitForm(m.clock.Now())
 	case formDelete:
 		m.mode = timersModeConfirmDelete
 		m.deleteID, m.deleteFromForm, m.deleteFocused = m.form.entryID, true, false
@@ -705,7 +712,7 @@ func (m TimersModel) stopCmd(id int64) tea.Cmd {
 func (m TimersModel) startCmd(projectID int64, task string) tea.Cmd {
 	return func() tea.Msg {
 		// AddEntry stops the running timer and starts this one in one write.
-		e, err := m.db.AddEntry(projectID, task, "", time.Now(), nil)
+		e, err := m.db.AddEntry(projectID, task, "", m.clock.Now(), nil)
 		if err != nil {
 			return ErrMsg(err.Error())
 		}
@@ -785,7 +792,7 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 	if m.form.entryID != 0 {
 		closeForm, cmd := m.form.submitEdit(m.db, v,
 			loadTimerEntriesCmd(m.db),
-			loadClientsCmd(m.db),
+			loadClientsCmd(m.db, m.clock),
 		)
 		if closeForm {
 			m.mode = timersModeList
@@ -831,7 +838,7 @@ func (m TimersModel) submitForm(now time.Time) (TimersModel, tea.Cmd) {
 	return m, tea.Batch(
 		RunningChangedCmd(),
 		loadStartedCmd(m.db, e.ID),
-		loadClientsCmd(m.db),
+		loadClientsCmd(m.db, m.clock),
 		StatusCmd(status),
 	)
 }
@@ -903,7 +910,7 @@ func (m TimersModel) handleOpenForm(msg openFormMsg) TimersModel {
 // ── View ──────────────────────────────────────────────────────────────────────
 
 func (m TimersModel) View() string {
-	return m.viewAt(time.Now())
+	return m.viewAt(m.clock.Now())
 }
 
 // viewAt draws the tab at now: the list, or a modal over it dimmed.
@@ -960,7 +967,7 @@ func (m TimersModel) FieldErrors() int {
 // custom range — where the specific dates ARE the point — is described by
 // its actual from/to dates.
 func (m TimersModel) rangeLabel() string {
-	return m.rangeLabelAt(time.Now())
+	return m.rangeLabelAt(m.clock.Now())
 }
 
 // rangeLabelAt is rangeLabel with "today" taken from now, so tests don't

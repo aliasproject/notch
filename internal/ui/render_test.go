@@ -71,13 +71,18 @@ func seedSample(t *testing.T, d *db.DB, now time.Time) {
 	}
 }
 
+// sampleNow is the sample's fixed clock: a Wednesday afternoon mid-month,
+// so every sample entry falls in this week and this month whatever the
+// date the tests run (ALI-2721).
+var sampleNow = time.Date(2026, time.June, 17, 14, 30, 0, 0, time.Local)
+
 // sampleApp is the app at w×h on the sample data, Timers tab, All range,
-// with the cursor on "Logo explorations".
+// with the cursor on "Logo explorations", seeded and drawn at sampleNow.
 func sampleApp(t *testing.T, w, h int) AppModel {
 	t.Helper()
 	d := newTestDB(t)
-	seedSample(t, d, time.Now())
-	m, err := New(d)
+	seedSample(t, d, sampleNow)
+	m, err := NewAt(d, func() time.Time { return sampleNow })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +251,7 @@ func TestDBWatch_ReloadsReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, _ := m.db.CreateProject(c.ID, "Late addition project")
-	start := time.Now().Add(-2 * time.Hour)
+	start := sampleNow.Add(-2 * time.Hour)
 	end := start.Add(time.Hour)
 	if _, err := m.db.AddEntry(p.ID, "from the CLI", "", start, &end); err != nil {
 		t.Fatal(err)

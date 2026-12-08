@@ -47,8 +47,9 @@ const (
 // tab (ALI-2617), which keeps the list and the cursor; this keeps the
 // form's state and the loaded clients and projects it checks against.
 type projectsPane struct {
-	db   *db.DB
-	mode projectsMode
+	db    *db.DB
+	clock Clock
+	mode  projectsMode
 
 	clients  []*model.Client
 	projects []*model.Project
@@ -286,7 +287,7 @@ func (m projectsPane) saveForm() (projectsPane, tea.Cmd) {
 		if errors.Is(gerr, db.ErrNotFound) {
 			m.mode = projectsModeList
 			m.errs = nil
-			return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errProjectGone))
+			return m, tea.Batch(loadClientsCmd(m.db, m.clock), ErrCmd(errProjectGone))
 		}
 		if gerr != nil {
 			return m, ErrCmd(gerr.Error())
@@ -308,7 +309,7 @@ func (m projectsPane) saveForm() (projectsPane, tea.Cmd) {
 	}
 	m.mode = projectsModeList
 	m.errs = nil
-	return m, tea.Batch(loadClientsCmd(m.db), StatusCmd(status))
+	return m, tea.Batch(loadClientsCmd(m.db, m.clock), StatusCmd(status))
 }
 
 // FieldErrors is how many fields of the open form need fixing, for the
@@ -325,14 +326,14 @@ func (m projectsPane) doDelete() (projectsPane, tea.Cmd) {
 	// Checked in the database, not the loaded list: it may be gone
 	// already, and deleting nothing would still say "deleted".
 	if _, err := m.db.GetProject(m.deleteID); errors.Is(err, db.ErrNotFound) {
-		return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errProjectGone))
+		return m, tea.Batch(loadClientsCmd(m.db, m.clock), ErrCmd(errProjectGone))
 	} else if err != nil {
 		return m, ErrCmd(err.Error())
 	}
 	if err := m.db.DeleteProject(m.deleteID); err != nil {
 		return m, ErrCmd(err.Error())
 	}
-	return m, tea.Batch(loadClientsCmd(m.db), StatusCmd("Project deleted."))
+	return m, tea.Batch(loadClientsCmd(m.db, m.clock), StatusCmd("Project deleted."))
 }
 
 // errProjectGone is the status when the project a delete confirm is for
