@@ -170,9 +170,8 @@ func TestEditBilling_WholeTask(t *testing.T) {
 	}
 }
 
-// "--invoiced false" must fail, not set invoiced and drop the rest.
 // Editing or deleting a whole task counts entries with the right noun:
-// "1 entry", not "1 entries" (ALI-2672).
+// "1 entry", not "1 entries" (ALI-2672, ALI-2720).
 func TestEditDelete_WholeTaskSaysOneEntry(t *testing.T) {
 	path, _ := seedTask(t, 1)
 	stdout, stderr, ok := notchCLI(t, path, "edit", "--from-project", "1", "--from-task", "build", "--invoiced")
@@ -185,6 +184,24 @@ func TestEditDelete_WholeTaskSaysOneEntry(t *testing.T) {
 	}
 }
 
+// With two entries both commands say "2 entries" (ALI-2720).
+func TestEditDelete_WholeTaskSaysTwoEntries(t *testing.T) {
+	path, _ := seedTask(t, 2)
+	stdout, stderr, ok := notchCLI(t, path, "edit", "--from-project", "1", "--from-task", "build", "--invoiced")
+	if !ok || strings.TrimSpace(stdout) != "updated 2 entries" {
+		t.Errorf("edit: ok=%v stdout=%q stderr=%q, want \"updated 2 entries\"", ok, stdout, stderr)
+	}
+	stdout, stderr, ok = notchCLI(t, path, "delete", "--project", "1", "--task", "build")
+	if !ok || strings.TrimSpace(stdout) != "deleted 2 entries" {
+		t.Errorf("delete: ok=%v stdout=%q stderr=%q, want \"deleted 2 entries\"", ok, stdout, stderr)
+	}
+	stdout, _, _ = notchCLI(t, path, "entries", "--project", "1", "--task", "other", "-json")
+	if e := decodeEntries(t, stdout); len(e) != 1 {
+		t.Errorf("other task has %d entries after deleting build, want 1", len(e))
+	}
+}
+
+// "--invoiced false" must fail, not set invoiced and drop the rest.
 func TestEdit_RejectsSpaceSeparatedBool(t *testing.T) {
 	path, _ := seedTask(t, 1)
 	_, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--invoiced", "false", "--paid=false")
