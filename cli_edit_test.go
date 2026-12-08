@@ -171,6 +171,20 @@ func TestEditBilling_WholeTask(t *testing.T) {
 }
 
 // "--invoiced false" must fail, not set invoiced and drop the rest.
+// Editing or deleting a whole task counts entries with the right noun:
+// "1 entry", not "1 entries" (ALI-2672).
+func TestEditDelete_WholeTaskSaysOneEntry(t *testing.T) {
+	path, _ := seedTask(t, 1)
+	stdout, stderr, ok := notchCLI(t, path, "edit", "--from-project", "1", "--from-task", "build", "--invoiced")
+	if !ok || strings.TrimSpace(stdout) != "updated 1 entry" {
+		t.Errorf("edit: ok=%v stdout=%q stderr=%q, want \"updated 1 entry\"", ok, stdout, stderr)
+	}
+	stdout, stderr, ok = notchCLI(t, path, "delete", "--project", "1", "--task", "build")
+	if !ok || strings.TrimSpace(stdout) != "deleted 1 entry" {
+		t.Errorf("delete: ok=%v stdout=%q stderr=%q, want \"deleted 1 entry\"", ok, stdout, stderr)
+	}
+}
+
 func TestEdit_RejectsSpaceSeparatedBool(t *testing.T) {
 	path, _ := seedTask(t, 1)
 	_, stderr, ok := notchCLI(t, path, "edit", "--id", "1", "--invoiced", "false", "--paid=false")

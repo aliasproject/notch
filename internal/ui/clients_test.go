@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -29,6 +28,17 @@ func end(line, needle string) int {
 		return c + len([]rune(needle))
 	}
 	return -1
+}
+
+// moneyEndsAt reports whether the cells from to to hold an amount ("$…")
+// right-aligned to end at to. It checks the column, not the amount: the
+// sample's "this month" figures change with the date the test runs.
+func moneyEndsAt(line string, from, to int) bool {
+	r := []rune(line)
+	if to > len(r) || r[to-1] == ' ' || (to < len(r) && r[to] != ' ') {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(string(r[from:to])), "$")
 }
 
 // lineWith is the first line holding needle.
@@ -80,15 +90,8 @@ func TestClientsLayout_140(t *testing.T) {
 		t.Errorf("pane sides at 72 and 137:\n%q", head)
 	}
 
-	// Fieldnote's hours and earnings are this month's. seedSample's
-	// Moodboard call (1:00:00, $95.00) is four days back, so it counts
-	// only when that day is still in this month.
-	monthEarned := "$237.50"
-	if now := time.Now(); now.AddDate(0, 0, -4).Month() != now.Month() {
-		monthEarned = "$142.50"
-	}
 	row := lineWith(t, lines, "▌  Fieldnote Studio")
-	if col(row, "▌") != 2 || col(row, "Fieldnote Studio") != 5 || end(row, "$95/h") != 34 || end(row, monthEarned) != 57 {
+	if col(row, "▌") != 2 || col(row, "Fieldnote Studio") != 5 || end(row, "$95/h") != 34 || !moneyEndsAt(row, 45, 57) {
 		t.Errorf("selected client row off the board's columns:\n%q", row)
 	}
 	if l := lineWith(t, lines, "1 project "); col(l, "1 project") != 5 {
@@ -105,7 +108,7 @@ func TestClientsLayout_140(t *testing.T) {
 			t.Errorf("%q at %d, want %d:\n%q", c.needle, col(l, c.needle), c.at, l)
 		}
 	}
-	if l := lineWith(t, lines, "Brand refresh"); col(l, "Brand refresh") != 75 || 72+end(string([]rune(l)[72:]), monthEarned) != 135 {
+	if l := lineWith(t, lines, "Brand refresh"); col(l, "Brand refresh") != 75 || !moneyEndsAt(l, 122, 135) {
 		t.Errorf("project row off the board's columns:\n%q", l)
 	}
 	keys := lines[len(lines)-1]
