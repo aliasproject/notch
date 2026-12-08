@@ -115,6 +115,7 @@ func (m AppModel) watchDbCmd() tea.Cmd {
 // AppModel is the root Bubble Tea model.
 type AppModel struct {
 	db        *db.DB
+	clock     views.Clock // nil: time.Now
 	width     int
 	height    int
 	activeTab int
@@ -164,6 +165,12 @@ var appKeys = appKeyMap{
 }
 
 func New(database *db.DB) (AppModel, error) {
+	return NewAt(database, nil)
+}
+
+// NewAt is New reading the time from clock (nil: time.Now): the running
+// pill and every tab take it. Tests pass a fixed clock.
+func NewAt(database *db.DB, clock views.Clock) (AppModel, error) {
 	running, err := database.GetRunningEntry()
 	if err != nil {
 		return AppModel{}, fmt.Errorf("get running entry: %w", err)
@@ -171,12 +178,13 @@ func New(database *db.DB) (AppModel, error) {
 
 	return AppModel{
 		db:        database,
+		clock:     clock,
 		activeTab: TabTimers,
 		running:   running,
 		dbWatch:   db.Watch(database),
-		timers:    views.NewTimers(database),
-		clients:   views.NewClients(database),
-		reports:   views.NewReports(database),
+		timers:    views.NewTimersAt(database, clock),
+		clients:   views.NewClientsAt(database, clock),
+		reports:   views.NewReportsAt(database, clock),
 	}, nil
 }
 
@@ -448,7 +456,7 @@ func (m AppModel) renderTopBar() string {
 	if r := m.running; r != nil {
 		// Whole seconds, cut rather than rounded, like the Timers view's
 		// hero and rows, so the pill never runs a second ahead of them.
-		elapsed := max(0, time.Since(r.StartTime).Truncate(time.Second))
+		elapsed := max(0, m.clock.Now().Sub(r.StartTime).Truncate(time.Second))
 		pill = paint(" "+theme.GlyphLive+" "+model.FormatDuration(elapsed)+" ", appColorBg, appColorGreen, true)
 	} else {
 		pill = paint(theme.GlyphLive+" idle", appColorSubtle, bg, false)

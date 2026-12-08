@@ -3,6 +3,7 @@ package views
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
@@ -13,6 +14,18 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// Clock gives the current time. The views read the time through one, so
+// tests can render at a fixed time; nil means time.Now.
+type Clock func() time.Time
+
+// Now is c's time, or time.Now when c is nil.
+func (c Clock) Now() time.Time {
+	if c == nil {
+		return time.Now()
+	}
+	return c()
+}
 
 // ── Palette ───────────────────────────────────────────────────────────────────
 //

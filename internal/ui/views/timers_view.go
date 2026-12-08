@@ -874,7 +874,7 @@ func (m TimersModel) renderSummary(w int) []string {
 // ── Assembly ──────────────────────────────────────────────────────────────────
 
 func (m TimersModel) viewList() string {
-	return m.viewListAt(time.Now())
+	return m.viewListAt(m.clock.Now())
 }
 
 func (m TimersModel) viewListAt(now time.Time) string {

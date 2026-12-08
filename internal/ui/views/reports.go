@@ -116,12 +116,18 @@ type ReportsModel struct {
 
 	// now is the clock the presets and the today bar read; nil means
 	// time.Now. Tests set it.
-	now func() time.Time
+	now Clock
 }
 
 func NewReports(database *db.DB) ReportsModel {
+	return NewReportsAt(database, nil)
+}
+
+// NewReportsAt is NewReports reading the time from clock (nil: time.Now).
+func NewReportsAt(database *db.DB, clock Clock) ReportsModel {
 	m := ReportsModel{
 		db:        database,
+		now:       clock,
 		fromInput: makeTextInput("YYYY-MM-DD", 10, theme.FieldWidth),
 		toInput:   makeTextInput("YYYY-MM-DD", 10, theme.FieldWidth),
 	}
@@ -131,10 +137,7 @@ func NewReports(database *db.DB) ReportsModel {
 }
 
 func (m ReportsModel) clock() time.Time {
-	if m.now != nil {
-		return m.now()
-	}
-	return time.Now()
+	return m.now.Now()
 }
 
 func (m ReportsModel) Init() tea.Cmd {
@@ -642,7 +645,7 @@ func (m ReportsModel) updateEditEntry(msg tea.KeyMsg) (ReportsModel, tea.Cmd) {
 	case formCancel:
 		return m.closeEditEntry(), nil
 	case formSubmit:
-		return m.submitEditEntry(time.Now())
+		return m.submitEditEntry(m.clock())
 	}
 	return m, cmd
 }

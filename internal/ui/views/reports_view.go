@@ -734,7 +734,7 @@ func (m ReportsModel) renderEntriesView() string {
 		rows = append(rows, RowPrefix(sel)+
 			base.Width(colDate).Render(e.StartTime.Local().Format("Jan 2, 2006"))+
 			base.Width(colTask).Render(truncate(e.Task, colTask-3))+
-			base.Width(colDur).Align(lipgloss.Right).Render(fitHours(int64(e.Duration()/time.Second), colDur-pad))+
+			base.Width(colDur).Align(lipgloss.Right).Render(fitHours(int64(durationAt(e, now)/time.Second), colDur-pad))+
 			base.Width(colEarned).Align(lipgloss.Right).Render(entryEarned(e, now, colEarned-pad))+
 			lipgloss.NewStyle().Foreground(statFg).Background(rowBg).Padding(0, 1).Width(colStatus).Render(statText))
 	}

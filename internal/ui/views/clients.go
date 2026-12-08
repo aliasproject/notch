@@ -24,6 +24,7 @@ import (
 // opens the projects pane in its place.
 type ClientsModel struct {
 	db      *db.DB
+	clock   Clock
 	width   int
 	height  int
 	clients []*model.Client
@@ -93,15 +94,22 @@ const (
 )
 
 func NewClients(database *db.DB) ClientsModel {
+	return NewClientsAt(database, nil)
+}
+
+// NewClientsAt is NewClients reading the time from clock (nil: time.Now),
+// for the this-month and this-week totals.
+func NewClientsAt(database *db.DB, clock Clock) ClientsModel {
 	return ClientsModel{
-		db:   database,
-		mode: clientModeList,
-		proj: projectsPane{db: database},
+		db:    database,
+		clock: clock,
+		mode:  clientModeList,
+		proj:  projectsPane{db: database, clock: clock},
 	}
 }
 
 func (m ClientsModel) Init() tea.Cmd {
-	return loadClientsCmd(m.db)
+	return loadClientsCmd(m.db, m.clock)
 }
 
 // IsBusy returns true when a form or a confirm is open, and should receive
@@ -156,8 +164,8 @@ type projectStats struct {
 	unbilledEntries int
 }
 
-func loadClientsCmd(database *db.DB) tea.Cmd {
-	return func() tea.Msg { return loadClientsData(database, time.Now()) }
+func loadClientsCmd(database *db.DB, clock Clock) tea.Cmd {
+	return func() tea.Msg { return loadClientsData(database, clock.Now()) }
 }
 
 // loadClientsData loads the clients, the projects and their totals as of
@@ -495,7 +503,7 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 	// Checked in the database, not the loaded list: it may be gone
 	// already, and deleting nothing would still say "deleted".
 	if _, err := m.db.GetClient(m.deleteID); errors.Is(err, db.ErrNotFound) {
-		return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errClientGone))
+		return m, tea.Batch(loadClientsCmd(m.db, m.clock), ErrCmd(errClientGone))
 	} else if err != nil {
 		return m, ErrCmd(fmt.Sprintf("delete client: %v", err))
 	}
@@ -503,7 +511,7 @@ func (m ClientsModel) updateConfirm(msg tea.KeyMsg) (ClientsModel, tea.Cmd) {
 		return m, ErrCmd(fmt.Sprintf("delete client: %v", err))
 	}
 	m.inProjects = false
-	return m, tea.Batch(loadClientsCmd(m.db), StatusCmd("Client deleted."))
+	return m, tea.Batch(loadClientsCmd(m.db, m.clock), StatusCmd("Client deleted."))
 }
 
 // errClientGone is the status when the client a delete confirm is for was
@@ -577,7 +585,7 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 		if _, gerr := m.db.GetClient(m.editingID); errors.Is(gerr, db.ErrNotFound) {
 			m.mode = clientModeList
 			m.errs = nil
-			return m, tea.Batch(loadClientsCmd(m.db), ErrCmd(errClientGone))
+			return m, tea.Batch(loadClientsCmd(m.db, m.clock), ErrCmd(errClientGone))
 		}
 		err = m.db.UpdateClient(&model.Client{ID: m.editingID, Name: name, HourlyRate: rate})
 	}
@@ -595,7 +603,7 @@ func (m ClientsModel) submitForm() (ClientsModel, tea.Cmd) {
 	if m.editingID != 0 {
 		action = "updated"
 	}
-	return m, tea.Batch(loadClientsCmd(m.db), StatusCmd(fmt.Sprintf("Client %s.", action)))
+	return m, tea.Batch(loadClientsCmd(m.db, m.clock), StatusCmd(fmt.Sprintf("Client %s.", action)))
 }
 
 // FieldErrors is how many fields of the open form need fixing, for the
