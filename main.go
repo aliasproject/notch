@@ -688,7 +688,7 @@ func runEdit(args []string) {
 			printJSON(out)
 			return
 		}
-		fmt.Printf("updated %d entries\n", n)
+		fmt.Printf("updated %s\n", plural(n, "entry", "entries"))
 		return
 	}
 
@@ -885,7 +885,7 @@ func runDelete(args []string) {
 			fmt.Fprintf(os.Stderr, "error: no entries for project %d with task %q\n", *projectID, *task)
 			os.Exit(1)
 		}
-		fmt.Printf("deleted %d entries\n", n)
+		fmt.Printf("deleted %s\n", plural(n, "entry", "entries"))
 		return
 	}
 
