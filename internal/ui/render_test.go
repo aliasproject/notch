@@ -72,8 +72,9 @@ func seedSample(t *testing.T, d *db.DB, now time.Time) {
 }
 
 // sampleNow is the sample's fixed clock: a Wednesday afternoon mid-month,
-// so every sample entry falls in this week and this month whatever the
-// date the tests run (ALI-2721).
+// so every sample entry falls in this month whatever the date the tests
+// run (ALI-2721). Today's and yesterday's entries are in this week; the
+// ones three and four days back (Sunday and Saturday) are in last week.
 var sampleNow = time.Date(2026, time.June, 17, 14, 30, 0, 0, time.Local)
 
 // sampleApp is the app at w×h on the sample data, Timers tab, All range,
