@@ -195,6 +195,10 @@ func TestEditDelete_WholeTaskSaysTwoEntries(t *testing.T) {
 	if !ok || strings.TrimSpace(stdout) != "deleted 2 entries" {
 		t.Errorf("delete: ok=%v stdout=%q stderr=%q, want \"deleted 2 entries\"", ok, stdout, stderr)
 	}
+	stdout, _, _ = notchCLI(t, path, "entries", "--project", "1", "--task", "other", "-json")
+	if e := decodeEntries(t, stdout); len(e) != 1 {
+		t.Errorf("other task has %d entries after deleting build, want 1", len(e))
+	}
 }
 
 // "--invoiced false" must fail, not set invoiced and drop the rest.
