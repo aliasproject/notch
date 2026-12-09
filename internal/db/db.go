@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aliasproject/notch/internal/clock"
 	"github.com/aliasproject/notch/internal/model"
 	_ "modernc.org/sqlite"
 )
@@ -21,6 +22,16 @@ var sqliteTimeFormats = []string{
 	"2006-01-02T15:04:05-07:00",
 	"2006-01-02 15:04:05-07:00",
 	"2006-01-02",
+}
+
+// dbTimeLayout is how notch writes times: UTC, to the second.
+const dbTimeLayout = "2006-01-02 15:04:05"
+
+// createdNow is the created_at a new row gets: clock.Now, not SQLite's
+// CURRENT_TIMESTAMP, so a fixed clock fixes it too.
+func createdNow() (time.Time, string) {
+	now := clock.Now().UTC().Truncate(time.Second)
+	return now, now.Format(dbTimeLayout)
 }
 
 // parseTime tries each known SQLite datetime format and always returns a UTC time.
@@ -124,13 +135,14 @@ func (d *DB) Close() error { return d.sql.Close() }
 // -- Clients ------------------------------------------------------------------
 
 func (d *DB) CreateClient(name string, hourlyRate float64) (*model.Client, error) {
+	created, stamp := createdNow()
 	res, err := d.sql.Exec(
-		`INSERT INTO clients (name, hourly_rate) VALUES (?, ?)`, name, hourlyRate)
+		`INSERT INTO clients (name, hourly_rate, created_at) VALUES (?, ?, ?)`, name, hourlyRate, stamp)
 	if err != nil {
 		return nil, nameTaken(err, ErrClientNameTaken)
 	}
 	id, _ := res.LastInsertId()
-	return &model.Client{ID: id, Name: name, HourlyRate: hourlyRate, CreatedAt: time.Now()}, nil
+	return &model.Client{ID: id, Name: name, HourlyRate: hourlyRate, CreatedAt: created}, nil
 }
 
 func (d *DB) UpdateClient(c *model.Client) error {
@@ -180,13 +192,14 @@ func (d *DB) GetClient(id int64) (*model.Client, error) {
 // -- Projects -----------------------------------------------------------------
 
 func (d *DB) CreateProject(clientID int64, name string) (*model.Project, error) {
+	created, stamp := createdNow()
 	res, err := d.sql.Exec(
-		`INSERT INTO projects (client_id, name) VALUES (?, ?)`, clientID, name)
+		`INSERT INTO projects (client_id, name, created_at) VALUES (?, ?, ?)`, clientID, name, stamp)
 	if err != nil {
 		return nil, nameTaken(err, ErrProjectNameTaken)
 	}
 	id, _ := res.LastInsertId()
-	return &model.Project{ID: id, ClientID: clientID, Name: name, CreatedAt: time.Now()}, nil
+	return &model.Project{ID: id, ClientID: clientID, Name: name, CreatedAt: created}, nil
 }
 
 func (d *DB) UpdateProject(p *model.Project) error {
@@ -259,21 +272,22 @@ func scanProjects(rows *sql.Rows) ([]*model.Project, error) {
 // -- Entries ------------------------------------------------------------------
 
 func (d *DB) StartEntry(projectID int64, task string) (*model.Entry, error) {
-	now := time.Now().UTC()
+	now := clock.Now().UTC()
+	created, stamp := createdNow()
 	res, err := d.sql.Exec(
-		`INSERT INTO entries (project_id, task, start_time) VALUES (?, ?, ?)`,
-		projectID, task, now.Format("2006-01-02 15:04:05"))
+		`INSERT INTO entries (project_id, task, start_time, created_at) VALUES (?, ?, ?, ?)`,
+		projectID, task, now.Format(dbTimeLayout), stamp)
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
 	return &model.Entry{
-		ID: id, ProjectID: projectID, Task: task, StartTime: now,
+		ID: id, ProjectID: projectID, Task: task, StartTime: now, CreatedAt: created,
 	}, nil
 }
 
 func (d *DB) StopEntry(id int64) error {
-	now := time.Now().UTC().Format("2006-01-02 15:04:05")
+	now := clock.Now().UTC().Format("2006-01-02 15:04:05")
 	_, err := d.sql.Exec(`UPDATE entries SET end_time=? WHERE id=? AND end_time IS NULL`, now, id)
 	return err
 }
@@ -310,9 +324,10 @@ func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end 
 			return nil, ErrRunningStartedLater
 		}
 	}
+	created, stamp := createdNow()
 	res, err := tx.Exec(
-		`INSERT INTO entries (project_id, task, start_time, end_time, notes) VALUES (?, ?, ?, ?, ?)`,
-		projectID, task, startTime, endTime, notes)
+		`INSERT INTO entries (project_id, task, start_time, end_time, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, task, startTime, endTime, notes, stamp)
 	if err != nil {
 		return nil, err
 	}
@@ -323,14 +338,14 @@ func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &model.Entry{ID: id, ProjectID: projectID, Task: task, Notes: notes, StartTime: start, EndTime: end}, nil
+	return &model.Entry{ID: id, ProjectID: projectID, Task: task, Notes: notes, StartTime: start, EndTime: end, CreatedAt: created}, nil
 }
 
 // StopAllRunning stops every running entry now and returns the IDs it
 // stopped, in ID order: none when nothing was running. One statement,
 // so the IDs are exactly the entries this call stopped.
 func (d *DB) StopAllRunning() ([]int64, error) {
-	now := time.Now().UTC().Format("2006-01-02 15:04:05")
+	now := clock.Now().UTC().Format("2006-01-02 15:04:05")
 	rows, err := d.sql.Query(`UPDATE entries SET end_time=? WHERE end_time IS NULL RETURNING id`, now)
 	if err != nil {
 		return nil, err

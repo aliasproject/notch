@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aliasproject/notch/internal/clock"
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
 	"github.com/aliasproject/notch/internal/quickadd"
@@ -37,8 +38,19 @@ var (
 )
 
 func main() {
+	if warning, err := clock.Init(); err != nil {
+		exitf("error: %v", err)
+	} else if warning != "" {
+		fmt.Fprintln(os.Stderr, "warning: "+warning)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "seed":
+			runSeed(os.Args[2:])
+			return
+		case "render":
+			runRender(os.Args[2:])
+			return
 		case "-v", "--version":
 			fmt.Println(versionString())
 			return
@@ -155,7 +167,7 @@ func runSummary(args []string) {
 
 	// Everything overlapping this week, including an entry started last
 	// week and stopped in this one; Summarize clips each to the period.
-	now := time.Now()
+	now := clock.Now()
 	entries, err := database.ListFinishedEntriesOverlapping(status.StartOfWeek(now), now)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error listing entries: %v\n", err)
@@ -412,7 +424,7 @@ func runStart(args []string) {
 	rejectArgs(fs)
 	given := givenFlags(fs)
 
-	start, end, err := startTimes(*startAt, *endAt, given["start"], given["end"], time.Now())
+	start, end, err := startTimes(*startAt, *endAt, given["start"], given["end"], clock.Now())
 	if err != nil {
 		exitf("error: %v", err)
 	}
@@ -767,7 +779,7 @@ func runEdit(args []string) {
 	// Same rules as the TUI's own edit form (validateTimerForm): end not
 	// before start. Also nothing in the future -- a time tracker records
 	// time already spent.
-	now := time.Now()
+	now := clock.Now()
 	if given["start"] {
 		t, err := model.ParseEditTime(*start)
 		if err != nil {
@@ -1284,4 +1296,65 @@ func resolveDBPath() (string, error) {
 	}
 
 	return filepath.Join(dir, "notch.db"), nil
+}
+
+// runSeed fills the database at NOTCH_DB with the sample clients,
+// projects and entries the render tests draw, for demos and agent test
+// runs. It needs NOTCH_DB set, so it never writes to the default (real)
+// database even when that's still empty, and it refuses a database that
+// already has clients or entries. The entries are placed around the
+// current time (ALIAS_FAKE_NOW in a test run).
+func runSeed(args []string) {
+	fs := flag.NewFlagSet("seed", flag.ExitOnError)
+	sample := fs.Bool("sample", false, "add the sample data (required: the only kind there is)")
+	fs.Parse(args)
+	rejectArgs(fs)
+	if !*sample {
+		exitf("error: pass --sample to add the sample clients, projects and entries")
+	}
+	if os.Getenv("NOTCH_DB") == "" {
+		exitf("error: seed only writes to a database named by NOTCH_DB, never the default one: NOTCH_DB=/tmp/demo.db notch seed --sample")
+	}
+
+	database := openDBOrExit()
+	defer database.Close()
+
+	if err := database.SeedSample(clock.Now()); err != nil {
+		exitf("error: %v", err)
+	}
+	fmt.Printf("added the sample data to %s\n", database.Path())
+}
+
+// runRender prints one frame of the TUI from the database at NOTCH_DB,
+// for an agent to read instead of driving a terminal (see ui.Frame). With
+// ALIAS_FAKE_NOW in a test run, the same database draws the same frame.
+func runRender(args []string) {
+	fs := flag.NewFlagSet("render", flag.ExitOnError)
+	tabName := fs.String("tab", "timers", "timers, clients or reports")
+	width := fs.Int("width", 120, "frame width in columns")
+	height := fs.Int("height", 36, "frame height in rows")
+	plain := fs.Bool("plain", false, "strip colour and style codes")
+	fs.Parse(args)
+	rejectArgs(fs)
+	tab, ok := ui.TabByName[*tabName]
+	if !ok {
+		exitf("error: --tab %q: want timers, clients or reports", *tabName)
+	}
+	// Below the TUI's minimum it draws only a "too small" note, which an
+	// agent could take for the tab.
+	if *width < ui.MinWidth || *height < ui.MinHeight || *width > 1000 || *height > 1000 {
+		exitf("error: --width must be %d to 1000 and --height %d to 1000 (the TUI's smallest size)", ui.MinWidth, ui.MinHeight)
+	}
+
+	database := openDBOrExit()
+	defer database.Close()
+
+	frame, err := ui.Frame(database, tab, *width, *height, nil)
+	if err != nil {
+		exitf("error: %v", err)
+	}
+	if *plain {
+		frame = ui.PlainText(frame)
+	}
+	fmt.Println(frame)
 }

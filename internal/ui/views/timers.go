@@ -146,7 +146,7 @@ func NewTimers(database *db.DB) TimersModel {
 	return NewTimersAt(database, nil)
 }
 
-// NewTimersAt is NewTimers reading the time from clock (nil: time.Now).
+// NewTimersAt is NewTimers reading the time from clock (nil: clock.Now).
 func NewTimersAt(database *db.DB, clock Clock) TimersModel {
 	today := clock.Now().Local().Format("2006-01-02")
 
@@ -178,6 +178,10 @@ func (m *TimersModel) SetSize(w, h int) {
 		m.detailOpen = false
 	}
 }
+
+// Selected is the entry under the cursor, or nil: for tests that drive
+// the app by keys from outside this package.
+func (m TimersModel) Selected() *model.Entry { return m.selectedEntry() }
 
 // selectedEntry returns the entry under the cursor, or nil if filtered is
 // empty or the cursor is (transiently) out of bounds.

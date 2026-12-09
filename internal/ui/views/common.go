@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aliasproject/notch/internal/clock"
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
 	"github.com/aliasproject/notch/internal/theme"
@@ -16,13 +17,13 @@ import (
 )
 
 // Clock gives the current time. The views read the time through one, so
-// tests can render at a fixed time; nil means time.Now.
+// tests can render at a fixed time; nil means clock.Now.
 type Clock func() time.Time
 
-// Now is c's time, or time.Now when c is nil.
+// Now is c's time, or clock.Now when c is nil.
 func (c Clock) Now() time.Time {
 	if c == nil {
-		return time.Now()
+		return clock.Now()
 	}
 	return c()
 }

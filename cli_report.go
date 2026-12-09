@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
+	"github.com/aliasproject/notch/internal/clock"
 	"github.com/aliasproject/notch/internal/report"
 )
 
@@ -41,7 +41,7 @@ func runReport(args []string) {
 		if !given["range"] {
 			name = "month" // the TUI's Reports tab opens on this month too
 		}
-		r, err = report.Preset(name, time.Now())
+		r, err = report.Preset(name, clock.Now())
 	}
 	if err != nil {
 		exitf("error: %v", err)
