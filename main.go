@@ -550,13 +550,16 @@ func runStop(args []string) {
 // printEntries prints the entries with these IDs as JSON, in the shape
 // "entries -json" prints, read back so project, client and rate are
 // filled in. An entry deleted since (by another process) is left out.
+// The write has already been saved, so an entry that can't be read back
+// is a warning on stderr, not a failure: a caller that retried on a
+// non-zero exit would start a second timer.
 func printEntries(database *db.DB, ids []int64) {
 	out := []entryOutput{}
 	for _, id := range ids {
 		e, err := database.GetEntry(id)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "error reading entry %d back: %v\n", id, err)
-			os.Exit(1)
+			fmt.Fprintf(os.Stderr, "warning: entry %d was saved, but reading it back failed (it's left out of this list): %v\n", id, err)
+			continue
 		}
 		if e != nil {
 			out = append(out, toEntryOutput(e))
