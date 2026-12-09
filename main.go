@@ -1340,8 +1340,10 @@ func runRender(args []string) {
 	if !ok {
 		exitf("error: --tab %q: want timers, clients or reports", *tabName)
 	}
-	if *width < 20 || *height < 5 || *width > 1000 || *height > 1000 {
-		exitf("error: --width must be 20 to 1000 and --height 5 to 1000")
+	// Below the TUI's minimum it draws only a "too small" note, which an
+	// agent could take for the tab.
+	if *width < ui.MinWidth || *height < ui.MinHeight || *width > 1000 || *height > 1000 {
+		exitf("error: --width must be %d to 1000 and --height %d to 1000 (the TUI's smallest size)", ui.MinWidth, ui.MinHeight)
 	}
 
 	database := openDBOrExit()

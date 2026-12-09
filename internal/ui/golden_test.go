@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -45,21 +46,10 @@ func checkGolden(t *testing.T, name, frame string) {
 			wl = w[i]
 		}
 		if gl != wl {
-			diff = append(diff, "line "+itoa(i+1)+":\n  want "+quoteLine(wl)+"\n  got  "+quoteLine(gl))
+			diff = append(diff, "line "+strconv.Itoa(i+1)+":\n  want "+quoteLine(wl)+"\n  got  "+quoteLine(gl))
 		}
 	}
 	t.Errorf("%s differs from %s (if the change is intended, rewrite it with -update):\n%s", name, path, strings.Join(diff, "\n"))
 }
 
 func quoteLine(s string) string { return "|" + s + "|" }
-
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var b []byte
-	for ; i > 0; i /= 10 {
-		b = append([]byte{byte('0' + i%10)}, b...)
-	}
-	return string(b)
-}

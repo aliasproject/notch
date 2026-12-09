@@ -44,4 +44,6 @@ func TestRender_PrintsAFrame(t *testing.T) {
 	}
 	failCLI(t, path, "want timers, clients or reports", "render", "--tab", "settings")
 	failCLI(t, path, "--width must be", "render", "--width", "5")
+	failCLI(t, path, "--width must be", "render", "--width", "40") // too small for the TUI, not just tiny
+	failCLI(t, path, "--width must be", "render", "--height", "10")
 }
