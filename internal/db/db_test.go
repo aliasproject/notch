@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -322,8 +323,15 @@ func TestStopAllRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := d.StopAllRunning(); err != nil {
+	ids, err := d.StopAllRunning()
+	if err != nil {
 		t.Fatalf("StopAllRunning: %v", err)
+	}
+	if !slices.Equal(ids, []int64{e1.ID, e2.ID}) {
+		t.Errorf("StopAllRunning = %v, want [%d %d]", ids, e1.ID, e2.ID)
+	}
+	if ids, err := d.StopAllRunning(); err != nil || len(ids) != 0 {
+		t.Errorf("StopAllRunning with nothing running = %v, %v; want none", ids, err)
 	}
 
 	entries, err := d.ListEntries(0, "", "", true)

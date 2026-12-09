@@ -10,36 +10,71 @@ import (
 	"github.com/aliasproject/notch/internal/theme"
 )
 
-type keyGroup struct {
-	title string
-	keys  []Hotkey
+// KeyGroup is one titled group of the keys sheet.
+type KeyGroup struct {
+	Title string
+	Keys  []SheetKey
 }
 
-// keyGroups lists every key by where it works.
-func keyGroups() []keyGroup {
-	return []keyGroup{
-		{"Everywhere", []Hotkey{{"1 2 3", "switch tab"}, {"?", "this help"}, {"q", "quit"}}},
-		{"Timers", []Hotkey{
-			{"n", "new timer"}, {"space", "start / stop"}, {"r", "resume entry"},
-			{"e", "edit"}, {"i", "toggle invoiced"}, {"p", "toggle paid"},
-			{"d", "delete"}, {"enter", "details"},
+// SheetKey is one key on the sheet. CLI names the notch command that does
+// the same thing (ALI-2992), so an agent never needs the TUI: one or more
+// commands separated by "; ", each written as its words and the flags that
+// matter ("edit --id --invoiced"), or NavOnly for a key that only moves
+// around the TUI (tabs, focus, forms). cli_coverage_test.go runs each
+// command's -h and fails if it's missing, has no -json, or lacks a flag
+// named here.
+type SheetKey struct {
+	Key   string
+	Label string
+	CLI   string
+}
+
+// NavOnly is SheetKey.CLI for a key with no command-line equivalent.
+const NavOnly = "-"
+
+// KeyGroups lists every key by where it works, with its CLI command.
+func KeyGroups() []KeyGroup {
+	return []KeyGroup{
+		{"Everywhere", []SheetKey{
+			{"1 2 3", "switch tab", NavOnly}, {"?", "this help", NavOnly}, {"q", "quit", NavOnly},
 		}},
-		{"Ranges", []Hotkey{
-			{"t", "today"}, {"y", "yesterday"}, {"w", "this week"},
-			{"m", "this month"}, {"a", "all time"}, {"f", "custom range"},
+		{"Timers", []SheetKey{
+			{"n", "new timer", "start"},
+			{"space", "start / stop", "start --project --task; stop"},
+			{"r", "resume entry", "start --project --task"},
+			{"e", "edit", "edit --id"},
+			{"i", "toggle invoiced", "edit --id --invoiced"},
+			{"p", "toggle paid", "edit --id --paid"},
+			{"d", "delete", "delete --id"},
+			{"enter", "details", "entries --project --task"},
 		}},
-		{"Clients", []Hotkey{
-			{"n", "new client"}, {"a", "add project"}, {"e", "edit"},
-			{"d", "delete"}, {"→ enter", "projects"}, {"← esc", "back to clients"},
+		{"Ranges", []SheetKey{
+			{"t", "today", "entries --from --to"},
+			{"y", "yesterday", "entries --from --to"},
+			{"w", "this week", "entries --from --to"},
+			{"m", "this month", "entries --from --to"},
+			{"a", "all time", "entries"},
+			{"f", "custom range", "entries --from --to"},
 		}},
-		{"Reports", []Hotkey{
-			{"t w m y a", "today … all time"}, {"f", "custom range"},
-			{"e", "export CSV"},
-			{"enter", "show entries"}, {"e", "edit, in entries"},
+		{"Clients", []SheetKey{
+			{"n", "new client", "clients add"},
+			{"a", "add project", "projects add --client"},
+			{"e", "edit", "clients edit --id; projects edit --id"},
+			{"d", "delete", "clients delete --id; projects delete --id"},
+			{"→ enter", "projects", "projects"},
+			{"← esc", "back to clients", NavOnly},
 		}},
-		{"Forms", []Hotkey{
-			{"tab", "next field"}, {"shift+tab", "previous field"}, {"↑ ↓", "suggestions"},
-			{"space", "toggle"}, {"enter", "save"}, {"esc", "cancel"},
+		{"Reports", []SheetKey{
+			{"t w m y a", "today … all time", "report --range"},
+			{"f", "custom range", "report --from --to"},
+			{"e", "export CSV", "report --csv"},
+			{"enter", "show entries", "entries --project --from --to"},
+			{"e", "edit, in entries", "edit --id"},
+		}},
+		{"Forms", []SheetKey{
+			{"tab", "next field", NavOnly}, {"shift+tab", "previous field", NavOnly},
+			{"↑ ↓", "suggestions", NavOnly}, {"space", "toggle", NavOnly},
+			{"enter", "save", NavOnly}, {"esc", "cancel", NavOnly},
 		}},
 	}
 }
@@ -47,12 +82,12 @@ func keyGroups() []keyGroup {
 // keySheetColumns lays the groups out in cols columns, in order, each
 // column as close to an even share of the rows as whole groups allow.
 func keySheetColumns(cols int) [][]string {
-	groups := keyGroups()
+	groups := KeyGroups()
 	rendered := make([][]string, len(groups))
 	total := 0
 	for i, g := range groups {
-		lines := []string{renderSegs(cBg, seg{s: fit(strings.ToUpper(g.title), theme.KeysCol), fg: cAccent, bold: true})}
-		for _, k := range g.keys {
+		lines := []string{renderSegs(cBg, seg{s: fit(strings.ToUpper(g.Title), theme.KeysCol), fg: cAccent, bold: true})}
+		for _, k := range g.Keys {
 			cap := " " + k.Key + " "
 			lines = append(lines, renderSegs(cBg,
 				seg{s: cap, bg: cBgAlt, bold: true},
