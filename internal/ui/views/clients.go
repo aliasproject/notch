@@ -97,7 +97,7 @@ func NewClients(database *db.DB) ClientsModel {
 	return NewClientsAt(database, nil)
 }
 
-// NewClientsAt is NewClients reading the time from clock (nil: time.Now),
+// NewClientsAt is NewClients reading the time from clock (nil: clock.Now),
 // for the this-month and this-week totals.
 func NewClientsAt(database *db.DB, clock Clock) ClientsModel {
 	return ClientsModel{

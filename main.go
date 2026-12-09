@@ -550,13 +550,16 @@ func runStop(args []string) {
 // printEntries prints the entries with these IDs as JSON, in the shape
 // "entries -json" prints, read back so project, client and rate are
 // filled in. An entry deleted since (by another process) is left out.
+// The write has already been saved, so an entry that can't be read back
+// is a warning on stderr, not a failure: a caller that retried on a
+// non-zero exit would start a second timer.
 func printEntries(database *db.DB, ids []int64) {
 	out := []entryOutput{}
 	for _, id := range ids {
 		e, err := database.GetEntry(id)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "error reading entry %d back: %v\n", id, err)
-			os.Exit(1)
+			fmt.Fprintf(os.Stderr, "warning: entry %d was saved, but reading it back failed (it's left out of this list): %v\n", id, err)
+			continue
 		}
 		if e != nil {
 			out = append(out, toEntryOutput(e))
@@ -1292,11 +1295,12 @@ func resolveDBPath() (string, error) {
 	return filepath.Join(dir, "notch.db"), nil
 }
 
-// runSeed fills the database at NOTCH_DB (or the default path) with the
-// sample clients, projects and entries the render tests draw, for demos
-// and agent test runs. It refuses a database that already has clients or
-// entries, so it can't mix sample data into real tracking. The entries
-// are placed around the current time (ALIAS_FAKE_NOW in a test run).
+// runSeed fills the database at NOTCH_DB with the sample clients,
+// projects and entries the render tests draw, for demos and agent test
+// runs. It needs NOTCH_DB set, so it never writes to the default (real)
+// database even when that's still empty, and it refuses a database that
+// already has clients or entries. The entries are placed around the
+// current time (ALIAS_FAKE_NOW in a test run).
 func runSeed(args []string) {
 	fs := flag.NewFlagSet("seed", flag.ExitOnError)
 	sample := fs.Bool("sample", false, "add the sample data (required: the only kind there is)")
@@ -1304,6 +1308,9 @@ func runSeed(args []string) {
 	rejectArgs(fs)
 	if !*sample {
 		exitf("error: pass --sample to add the sample clients, projects and entries")
+	}
+	if os.Getenv("NOTCH_DB") == "" {
+		exitf("error: seed only writes to a database named by NOTCH_DB, never the default one: NOTCH_DB=/tmp/demo.db notch seed --sample")
 	}
 
 	database := openDBOrExit()

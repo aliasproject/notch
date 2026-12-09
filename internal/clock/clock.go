@@ -53,6 +53,9 @@ func Init() (warning string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("%s=%q: want RFC 3339, like 2026-06-17T14:30:00-07:00", Env, v)
 	}
+	// In the local zone, like time.Now: day and week boundaries are
+	// local, whatever zone the value was written in.
+	t = t.In(time.Local)
 	fixed = &t
 	return "", nil
 }

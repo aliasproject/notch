@@ -12,7 +12,7 @@ Notch is a time tracker with a terminal UI and a CLI over one SQLite database. A
 
 - CLI tests run the test binary as notch (`NOTCH_TEST_CLI=1`) on a scratch database in `t.TempDir()` (`NOTCH_DB`). See `notchCLI` in `cli_edit_test.go` and `notchAt` in `cli_clock_test.go`.
 - Never run notch, or a test, against `~/.local/share/notch/notch.db`. When you try the CLI by hand, set `NOTCH_DB` to a scratch file first.
-- Use a fixed time: `ALIAS_FAKE_NOW=<RFC 3339>` (with `NOTCH_TEST_CLI=1` and `NOTCH_DB` set) fixes the time for the CLI, the database and the TUI. Each command sees the time it's run with. Add `TZ=UTC` when a test depends on local dates.
+- When a test depends on the time, fix it: `ALIAS_FAKE_NOW=<RFC 3339>` (with `NOTCH_TEST_CLI=1` and `NOTCH_DB` set) fixes the time for the CLI, the database and the TUI. Each command sees the time it's run with. Add `TZ=UTC` when a test depends on local dates.
 - `notch seed --sample` fills an empty scratch database with the sample data the render tests use.
 - Read the time through `internal/clock` (`clock.Now`, `clock.Since`), never `time.Now`. `TestOnlyClockReadsTheTime` fails otherwise.
 

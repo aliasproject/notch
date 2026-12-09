@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,8 +84,14 @@ func TestStop_StopsEveryRunningEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ := d.StartEntry(projectID, "a")
-	b, _ := d.StartEntry(projectID, "b")
+	a, err := d.StartEntry(projectID, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.StartEntry(projectID, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
 	d.Close()
 
 	want := "stopped entry " + jsonID(a.ID) + "\nstopped entry " + jsonID(b.ID) + "\n"
@@ -100,6 +107,14 @@ func TestStop_StopsEveryRunningEntry(t *testing.T) {
 		t.Errorf("status after stop = %+v, want idle", got)
 	}
 	failCLI(t, path, "unexpected argument", "stop", "now")
+
+	// Nothing running: a line saying so, and -json prints [], not null.
+	if out := mustCLI(t, path, "stop"); out != "nothing was running\n" {
+		t.Errorf("idle stop printed %q", out)
+	}
+	if out := strings.TrimSpace(mustCLI(t, path, "stop", "-json")); out != "[]" {
+		t.Errorf("idle stop -json printed %q, want []", out)
+	}
 }
 
 // watch prints "changed" when another process writes. It runs until
@@ -108,6 +123,8 @@ func TestWatch_SeesAWrite(t *testing.T) {
 	path := emptyDB(t)
 	cmd := exec.Command(os.Args[0], "watch")
 	cmd.Env = append(os.Environ(), "NOTCH_TEST_CLI=1", "NOTCH_DB="+path)
+	var errOut strings.Builder
+	cmd.Stderr = &errOut
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +137,8 @@ func TestWatch_SeesAWrite(t *testing.T) {
 		cmd.Wait()
 	}()
 
-	lines := make(chan string)
+	// Buffered, so the reader never blocks once the test has returned.
+	lines := make(chan string, 64)
 	go func() {
 		s := bufio.NewScanner(stdout)
 		for s.Scan() {
@@ -138,7 +156,7 @@ func TestWatch_SeesAWrite(t *testing.T) {
 		select {
 		case line, ok := <-lines:
 			if !ok {
-				t.Fatal("watch exited before reporting a change")
+				t.Fatalf("watch exited before reporting a change: %s", errOut.String())
 			}
 			if line != "changed" {
 				t.Fatalf("watch printed %q, want \"changed\"", line)
