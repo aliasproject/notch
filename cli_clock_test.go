@@ -9,8 +9,8 @@ import (
 	"github.com/aliasproject/notch/internal/clock"
 )
 
-// notchAt runs notch with ALIAS_FAKE_NOW=at and fails the test unless it
-// exits 0.
+// notchAt runs notch with ALIAS_FAKE_NOW=at, in UTC so local dates are
+// the same wherever the test runs, and fails the test unless it exits 0.
 func notchAt(t *testing.T, path, at string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], args...)
@@ -33,7 +33,7 @@ func TestFakeNow_SeedStartStopIsExact(t *testing.T) {
 	notchAt(t, path, t0, "seed", "--sample")
 
 	// The sample's running timer started 1:23:46 before t0.
-	status := decodeJSON[statusJSONShape](t, notchAt(t, path, t0, "status", "-json"))
+	status := decodeJSON[statusJSON](t, notchAt(t, path, t0, "status", "-json"))
 	if status.Task != "Pricing page layout" || status.StartTime != "2026-06-17T13:06:14Z" {
 		t.Errorf("status after seed = %+v, want the sample's running timer from 13:06:14", status)
 	}
@@ -60,12 +60,6 @@ func TestFakeNow_SeedStartStopIsExact(t *testing.T) {
 			}
 		}
 	}
-}
-
-// statusJSONShape is the part of status -json this test reads.
-type statusJSONShape struct {
-	Task      string `json:"task"`
-	StartTime string `json:"startTime"`
 }
 
 func TestSeed_RefusesADatabaseWithData(t *testing.T) {
