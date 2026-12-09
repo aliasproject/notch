@@ -24,7 +24,6 @@ var sqliteTimeFormats = []string{
 	"2006-01-02",
 }
 
-// parseTime tries each known SQLite datetime format and always returns a UTC time.
 // dbTimeLayout is how notch writes times: UTC, to the second.
 const dbTimeLayout = "2006-01-02 15:04:05"
 
@@ -35,6 +34,7 @@ func createdNow() (time.Time, string) {
 	return now, now.Format(dbTimeLayout)
 }
 
+// parseTime tries each known SQLite datetime format and always returns a UTC time.
 func parseTime(s string) time.Time {
 	for _, layout := range sqliteTimeFormats {
 		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
@@ -324,7 +324,7 @@ func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end 
 			return nil, ErrRunningStartedLater
 		}
 	}
-	_, stamp := createdNow()
+	created, stamp := createdNow()
 	res, err := tx.Exec(
 		`INSERT INTO entries (project_id, task, start_time, end_time, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		projectID, task, startTime, endTime, notes, stamp)
@@ -338,7 +338,7 @@ func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &model.Entry{ID: id, ProjectID: projectID, Task: task, Notes: notes, StartTime: start, EndTime: end}, nil
+	return &model.Entry{ID: id, ProjectID: projectID, Task: task, Notes: notes, StartTime: start, EndTime: end, CreatedAt: created}, nil
 }
 
 // StopAllRunning stops every running entry now and returns the IDs it
