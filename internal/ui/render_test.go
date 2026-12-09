@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var ansiRE = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
-
-func plainText(s string) string { return ansiRE.ReplaceAllString(s, "") }
+func plainText(s string) string { return PlainText(s) }
 
 // seedSample fills d with the sample week as of now (db.SeedSample).
 func seedSample(t *testing.T, d *db.DB, now time.Time) {
@@ -71,6 +68,7 @@ func TestRenderSample(t *testing.T) {
 				t.Errorf("%d×%d: line %d is %d wide: %q", w, h, i, lw, plainText(l))
 			}
 		}
+		checkGolden(t, fmt.Sprintf("timers-%dx%d", w, h), out)
 		if dir := os.Getenv("NOTCH_RENDER_DIR"); dir != "" {
 			name := filepath.Join(dir, fmt.Sprintf("ali-2615-%dx%d.txt", w, h))
 			if err := os.WriteFile(name, []byte(plainText(out)+"\n"), 0o644); err != nil {
@@ -109,6 +107,7 @@ func TestRenderClients(t *testing.T) {
 				t.Errorf("%d×%d: line %d is %d wide: %q", w, h, i, lw, plainText(l))
 			}
 		}
+		checkGolden(t, fmt.Sprintf("clients-%dx%d", w, h), out)
 		if dir := os.Getenv("NOTCH_RENDER_DIR"); dir != "" {
 			name := filepath.Join(dir, fmt.Sprintf("ali-2617-%dx%d.txt", w, h))
 			if err := os.WriteFile(name, []byte(plainText(out)+"\n"), 0o644); err != nil {
@@ -163,6 +162,7 @@ func TestRenderReportsSample(t *testing.T) {
 					t.Errorf("%d×%d: missing %q:\n%s", w, h, want, plain)
 				}
 			}
+			checkGolden(t, fmt.Sprintf("reports-%s-%dx%d", state, w, h), out)
 			if dir := os.Getenv("NOTCH_RENDER_DIR"); dir != "" {
 				name := filepath.Join(dir, fmt.Sprintf("ali-2618-%s-%dx%d.txt", state, w, h))
 				if err := os.WriteFile(name, []byte(plain+"\n"), 0o644); err != nil {

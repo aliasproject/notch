@@ -48,6 +48,9 @@ func main() {
 		case "seed":
 			runSeed(os.Args[2:])
 			return
+		case "render":
+			runRender(os.Args[2:])
+			return
 		case "-v", "--version":
 			fmt.Println(versionString())
 			return
@@ -1313,4 +1316,36 @@ func runSeed(args []string) {
 		exitf("error: %v", err)
 	}
 	fmt.Printf("added the sample data to %s\n", database.Path())
+}
+
+// runRender prints one frame of the TUI from the database at NOTCH_DB,
+// for an agent to read instead of driving a terminal (see ui.Frame). With
+// ALIAS_FAKE_NOW in a test run, the same database draws the same frame.
+func runRender(args []string) {
+	fs := flag.NewFlagSet("render", flag.ExitOnError)
+	tabName := fs.String("tab", "timers", "timers, clients or reports")
+	width := fs.Int("width", 120, "frame width in columns")
+	height := fs.Int("height", 36, "frame height in rows")
+	plain := fs.Bool("plain", false, "strip colour and style codes")
+	fs.Parse(args)
+	rejectArgs(fs)
+	tab, ok := ui.TabByName[*tabName]
+	if !ok {
+		exitf("error: --tab %q: want timers, clients or reports", *tabName)
+	}
+	if *width < 20 || *height < 5 || *width > 1000 || *height > 1000 {
+		exitf("error: --width must be 20 to 1000 and --height 5 to 1000")
+	}
+
+	database := openDBOrExit()
+	defer database.Close()
+
+	frame, err := ui.Frame(database, tab, *width, *height, nil)
+	if err != nil {
+		exitf("error: %v", err)
+	}
+	if *plain {
+		frame = ui.PlainText(frame)
+	}
+	fmt.Println(frame)
 }
