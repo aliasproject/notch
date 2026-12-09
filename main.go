@@ -347,11 +347,7 @@ func runEntries(args []string) {
 	}
 
 	if *jsonOut {
-		out := make([]entryOutput, len(entries))
-		for i, e := range entries {
-			out[i] = toEntryOutput(e)
-		}
-		printJSON(out)
+		printEntryList(entries)
 		return
 	}
 
@@ -411,6 +407,7 @@ func runStart(args []string) {
 	notes := fs.String("notes", "", "optional notes")
 	startAt := fs.String("start", "", "when the time began: RFC3339 or local \"YYYY-MM-DD HH:MM\" (default now)")
 	endAt := fs.String("end", "", "with --start, when it ended: records a finished entry instead of starting a timer")
+	jsonOut := fs.Bool("json", false, "print the new entry as JSON, in a list like 'entries -json'")
 	fs.Parse(args)
 	rejectArgs(fs)
 	given := givenFlags(fs)
@@ -462,11 +459,15 @@ func runStart(args []string) {
 	}
 
 	// A running timer stops any other in the same write (see AddEntry).
-	if _, err := database.AddEntry(resolvedProjectID, taskText, *notes, start, end); errors.Is(err, db.ErrRunningStartedLater) {
+	added, err := database.AddEntry(resolvedProjectID, taskText, *notes, start, end)
+	if errors.Is(err, db.ErrRunningStartedLater) {
 		startErr(given["start"])
 	} else if err != nil {
 		fmt.Fprintf(os.Stderr, "error starting entry: %v\n", err)
 		os.Exit(1)
+	}
+	if *jsonOut {
+		printEntries(database, []int64{added.ID})
 	}
 }
 
@@ -509,19 +510,53 @@ func startTimes(startAt, endAt string, hasStart, hasEnd bool, now time.Time) (ti
 	return start, end, nil
 }
 
-// runStop stops any currently-running entry. A no-op (not an error) if
-// nothing is running.
+// runStop stops any currently-running entry and says which it stopped. A
+// no-op (not an error) if nothing is running: -json then prints [].
 func runStop(args []string) {
 	fs := flag.NewFlagSet("stop", flag.ExitOnError)
+	jsonOut := fs.Bool("json", false, "print the stopped entries as JSON, in a list like 'entries -json' ([] if none)")
 	fs.Parse(args)
+	rejectArgs(fs)
 
 	database := openDBOrExit()
 	defer database.Close()
 
-	if err := database.StopAllRunning(); err != nil {
+	ids, err := database.StopAllRunning()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "error stopping running entry: %v\n", err)
 		os.Exit(1)
 	}
+	if *jsonOut {
+		printEntries(database, ids)
+		return
+	}
+	if len(ids) == 0 {
+		fmt.Println("nothing was running")
+	}
+	for _, id := range ids {
+		fmt.Printf("stopped entry %d\n", id)
+	}
+}
+
+// printEntries prints the entries with these IDs as JSON, in the shape
+// "entries -json" prints, read back so project, client and rate are
+// filled in. An entry deleted since (by another process) is left out.
+// The write has already been saved, so an entry that can't be read back
+// is a warning on stderr, not a failure: a caller that retried on a
+// non-zero exit would start a second timer.
+func printEntries(database *db.DB, ids []int64) {
+	out := []entryOutput{}
+	for _, id := range ids {
+		e, err := database.GetEntry(id)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: entry %d was saved, but reading it back failed (it's left out of this list): %v\n", id, err)
+			continue
+		}
+		if e != nil {
+			out = append(out, toEntryOutput(e))
+		}
+	}
+	printJSON(out)
 }
 
 // runEdit updates entries, in one of two modes.
@@ -849,11 +884,14 @@ func printJSON(v any) {
 // with --task for every entry of that pairing (one "tasks" row, running
 // entry included -- see db.DeleteTaskEntries). No confirmation prompt
 // here: callers (the bar-widget plugin) confirm before invoking it.
+// -json prints the deleted entries, as they were just before, in the
+// shape "entries -json" prints.
 func runDelete(args []string) {
 	fs := flag.NewFlagSet("delete", flag.ExitOnError)
 	entryID := fs.Int64("id", 0, "entry ID to delete (default: the currently-running entry)")
 	projectID := fs.Int64("project", 0, "with --task: delete every entry of this project+task")
 	task := fs.String("task", "", "with --project: the task description, matched exactly")
+	jsonOut := fs.Bool("json", false, "print the deleted entries as JSON, in a list like 'entries -json'")
 	fs.Parse(args)
 
 	given := map[string]bool{}
@@ -876,6 +914,14 @@ func runDelete(args []string) {
 		}
 		database := openDBOrExit()
 		defer database.Close()
+		var before []*model.Entry
+		if *jsonOut {
+			var err error
+			if before, err = taskEntries(database, *projectID, *task); err != nil {
+				fmt.Fprintf(os.Stderr, "error reading entries: %v\n", err)
+				os.Exit(1)
+			}
+		}
 		n, err := database.DeleteTaskEntries(*projectID, *task)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error deleting entries: %v\n", err)
@@ -884,6 +930,10 @@ func runDelete(args []string) {
 		if n == 0 {
 			fmt.Fprintf(os.Stderr, "error: no entries for project %d with task %q\n", *projectID, *task)
 			os.Exit(1)
+		}
+		if *jsonOut {
+			printEntryList(before)
+			return
 		}
 		fmt.Printf("deleted %s\n", plural(n, "entry", "entries"))
 		return
@@ -906,10 +956,31 @@ func runDelete(args []string) {
 		id = entry.ID
 	}
 
+	var before *model.Entry
+	if *jsonOut {
+		var err error
+		if before, err = database.GetEntry(id); err != nil {
+			fmt.Fprintf(os.Stderr, "error reading entry: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	if err := database.DeleteEntry(id); err != nil {
 		fmt.Fprintf(os.Stderr, "error deleting entry: %v\n", err)
 		os.Exit(1)
 	}
+	if *jsonOut && before != nil {
+		printEntryList([]*model.Entry{before})
+	}
+}
+
+// printEntryList prints entries as JSON in the shape "entries -json"
+// prints.
+func printEntryList(entries []*model.Entry) {
+	out := make([]entryOutput, len(entries))
+	for i, e := range entries {
+		out[i] = toEntryOutput(e)
+	}
+	printJSON(out)
 }
 
 // taskEntries returns one (project, task) pairing's entries, the

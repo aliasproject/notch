@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -325,10 +326,29 @@ func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end 
 	return &model.Entry{ID: id, ProjectID: projectID, Task: task, Notes: notes, StartTime: start, EndTime: end}, nil
 }
 
-func (d *DB) StopAllRunning() error {
+// StopAllRunning stops every running entry now and returns the IDs it
+// stopped, in ID order: none when nothing was running. One statement,
+// so the IDs are exactly the entries this call stopped.
+func (d *DB) StopAllRunning() ([]int64, error) {
 	now := time.Now().UTC().Format("2006-01-02 15:04:05")
-	_, err := d.sql.Exec(`UPDATE entries SET end_time=? WHERE end_time IS NULL`, now)
-	return err
+	rows, err := d.sql.Query(`UPDATE entries SET end_time=? WHERE end_time IS NULL RETURNING id`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (d *DB) UpdateEntry(e *model.Entry) error {
