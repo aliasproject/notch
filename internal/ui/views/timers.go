@@ -146,7 +146,7 @@ func NewTimers(database *db.DB) TimersModel {
 	return NewTimersAt(database, nil)
 }
 
-// NewTimersAt is NewTimers reading the time from clock (nil: time.Now).
+// NewTimersAt is NewTimers reading the time from clock (nil: clock.Now).
 func NewTimersAt(database *db.DB, clock Clock) TimersModel {
 	today := clock.Now().Local().Format("2006-01-02")
 
