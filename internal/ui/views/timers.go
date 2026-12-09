@@ -179,6 +179,10 @@ func (m *TimersModel) SetSize(w, h int) {
 	}
 }
 
+// Selected is the entry under the cursor, or nil: for tests that drive
+// the app by keys from outside this package.
+func (m TimersModel) Selected() *model.Entry { return m.selectedEntry() }
+
 // selectedEntry returns the entry under the cursor, or nil if filtered is
 // empty or the cursor is (transiently) out of bounds.
 func (m TimersModel) selectedEntry() *model.Entry {

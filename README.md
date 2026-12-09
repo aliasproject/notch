@@ -76,6 +76,10 @@ ALIAS_FAKE_NOW=2026-06-17T15:00:00Z notch start --task "Agent run @Acme" -json
 ALIAS_FAKE_NOW=2026-06-17T15:45:30Z notch stop -json   # exactly 45:30
 ```
 
+`notch render --tab timers|clients|reports [--width 120] [--height 36] [--plain]` prints one frame of the TUI from the database, as it looks right after opening that tab, so an agent can read the screen without a terminal. The size can't be smaller than the TUI's minimum (64×22). `--plain` strips colour codes; a frame piped elsewhere has none anyway. With `ALIAS_FAKE_NOW` the same database gives the same frame.
+
+The TUI's render tests compare each tab's frame with `internal/ui/testdata/*.golden`. After an intended layout change, rewrite them with `go test ./internal/ui -update` and check the diff.
+
 ---
 
 ## Status output
