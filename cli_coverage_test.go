@@ -133,7 +133,10 @@ func TestStartStopDelete_JSON(t *testing.T) {
 	if s.ID == 0 || s.Task != "Logo" || s.ClientName != "Acme" || s.ProjectName != "Brand" || s.EndTime != "" {
 		t.Errorf("start -json = %+v, want the running \"Logo\" on Acme / Brand", s)
 	}
-	if listed := startEntries(t, path); len(listed) != 1 || listed[0] != s {
+	// A running entry's duration (and earnings) grow between the two
+	// commands, so compare it with those taken out.
+	running := func(e entryOutput) entryOutput { e.DurationSeconds, e.Earned = 0, 0; return e }
+	if listed := startEntries(t, path); len(listed) != 1 || running(listed[0]) != running(s) {
 		t.Errorf("start -json printed %+v, entries -json lists %+v", s, listed)
 	}
 
