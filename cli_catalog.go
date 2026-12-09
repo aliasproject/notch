@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 	"unicode"
 
+	"github.com/aliasproject/notch/internal/clock"
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
 	"github.com/aliasproject/notch/internal/status"
@@ -319,7 +319,7 @@ func runProjectDelete(args []string) {
 // projectTotals loads this month's and every finished entry and totals
 // them per project ID.
 func projectTotals(database *db.DB) map[int64]*status.Totals {
-	now := time.Now()
+	now := clock.Now()
 	month, err := database.ListFinishedEntriesOverlapping(status.StartOfMonth(now), now)
 	if err != nil {
 		exitf("error listing entries: %v", err)

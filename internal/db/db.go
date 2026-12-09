@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aliasproject/notch/internal/clock"
 	"github.com/aliasproject/notch/internal/model"
 	_ "modernc.org/sqlite"
 )
@@ -130,7 +131,7 @@ func (d *DB) CreateClient(name string, hourlyRate float64) (*model.Client, error
 		return nil, nameTaken(err, ErrClientNameTaken)
 	}
 	id, _ := res.LastInsertId()
-	return &model.Client{ID: id, Name: name, HourlyRate: hourlyRate, CreatedAt: time.Now()}, nil
+	return &model.Client{ID: id, Name: name, HourlyRate: hourlyRate, CreatedAt: clock.Now()}, nil
 }
 
 func (d *DB) UpdateClient(c *model.Client) error {
@@ -186,7 +187,7 @@ func (d *DB) CreateProject(clientID int64, name string) (*model.Project, error) 
 		return nil, nameTaken(err, ErrProjectNameTaken)
 	}
 	id, _ := res.LastInsertId()
-	return &model.Project{ID: id, ClientID: clientID, Name: name, CreatedAt: time.Now()}, nil
+	return &model.Project{ID: id, ClientID: clientID, Name: name, CreatedAt: clock.Now()}, nil
 }
 
 func (d *DB) UpdateProject(p *model.Project) error {
@@ -259,7 +260,7 @@ func scanProjects(rows *sql.Rows) ([]*model.Project, error) {
 // -- Entries ------------------------------------------------------------------
 
 func (d *DB) StartEntry(projectID int64, task string) (*model.Entry, error) {
-	now := time.Now().UTC()
+	now := clock.Now().UTC()
 	res, err := d.sql.Exec(
 		`INSERT INTO entries (project_id, task, start_time) VALUES (?, ?, ?)`,
 		projectID, task, now.Format("2006-01-02 15:04:05"))
@@ -273,7 +274,7 @@ func (d *DB) StartEntry(projectID int64, task string) (*model.Entry, error) {
 }
 
 func (d *DB) StopEntry(id int64) error {
-	now := time.Now().UTC().Format("2006-01-02 15:04:05")
+	now := clock.Now().UTC().Format("2006-01-02 15:04:05")
 	_, err := d.sql.Exec(`UPDATE entries SET end_time=? WHERE id=? AND end_time IS NULL`, now, id)
 	return err
 }
@@ -330,7 +331,7 @@ func (d *DB) AddEntry(projectID int64, task, notes string, start time.Time, end 
 // stopped, in ID order: none when nothing was running. One statement,
 // so the IDs are exactly the entries this call stopped.
 func (d *DB) StopAllRunning() ([]int64, error) {
-	now := time.Now().UTC().Format("2006-01-02 15:04:05")
+	now := clock.Now().UTC().Format("2006-01-02 15:04:05")
 	rows, err := d.sql.Query(`UPDATE entries SET end_time=? WHERE end_time IS NULL RETURNING id`, now)
 	if err != nil {
 		return nil, err

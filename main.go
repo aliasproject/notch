@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aliasproject/notch/internal/clock"
 	"github.com/aliasproject/notch/internal/db"
 	"github.com/aliasproject/notch/internal/model"
 	"github.com/aliasproject/notch/internal/quickadd"
@@ -37,8 +38,16 @@ var (
 )
 
 func main() {
+	if warning, err := clock.Init(); err != nil {
+		exitf("error: %v", err)
+	} else if warning != "" {
+		fmt.Fprintln(os.Stderr, "warning: "+warning)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "seed":
+			runSeed(os.Args[2:])
+			return
 		case "-v", "--version":
 			fmt.Println(versionString())
 			return
@@ -155,7 +164,7 @@ func runSummary(args []string) {
 
 	// Everything overlapping this week, including an entry started last
 	// week and stopped in this one; Summarize clips each to the period.
-	now := time.Now()
+	now := clock.Now()
 	entries, err := database.ListFinishedEntriesOverlapping(status.StartOfWeek(now), now)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error listing entries: %v\n", err)
@@ -412,7 +421,7 @@ func runStart(args []string) {
 	rejectArgs(fs)
 	given := givenFlags(fs)
 
-	start, end, err := startTimes(*startAt, *endAt, given["start"], given["end"], time.Now())
+	start, end, err := startTimes(*startAt, *endAt, given["start"], given["end"], clock.Now())
 	if err != nil {
 		exitf("error: %v", err)
 	}
@@ -764,7 +773,7 @@ func runEdit(args []string) {
 	// Same rules as the TUI's own edit form (validateTimerForm): end not
 	// before start. Also nothing in the future -- a time tracker records
 	// time already spent.
-	now := time.Now()
+	now := clock.Now()
 	if given["start"] {
 		t, err := model.ParseEditTime(*start)
 		if err != nil {
@@ -1281,4 +1290,27 @@ func resolveDBPath() (string, error) {
 	}
 
 	return filepath.Join(dir, "notch.db"), nil
+}
+
+// runSeed fills the database at NOTCH_DB (or the default path) with the
+// sample clients, projects and entries the render tests draw, for demos
+// and agent test runs. It refuses a database that already has clients or
+// entries, so it can't mix sample data into real tracking. The entries
+// are placed around the current time (ALIAS_FAKE_NOW in a test run).
+func runSeed(args []string) {
+	fs := flag.NewFlagSet("seed", flag.ExitOnError)
+	sample := fs.Bool("sample", false, "add the sample data (required: the only kind there is)")
+	fs.Parse(args)
+	rejectArgs(fs)
+	if !*sample {
+		exitf("error: pass --sample to add the sample clients, projects and entries")
+	}
+
+	database := openDBOrExit()
+	defer database.Close()
+
+	if err := database.SeedSample(clock.Now()); err != nil {
+		exitf("error: %v", err)
+	}
+	fmt.Printf("added the sample data to %s\n", database.Path())
 }

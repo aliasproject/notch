@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aliasproject/notch/internal/clock"
 )
 
 type Client struct {
@@ -41,7 +43,7 @@ func (e *Entry) Duration() time.Duration {
 	if e.EndTime != nil {
 		return e.EndTime.Sub(e.StartTime)
 	}
-	return time.Since(e.StartTime)
+	return clock.Since(e.StartTime)
 }
 
 func (e *Entry) IsRunning() bool {

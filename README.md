@@ -65,6 +65,17 @@ Override with the `NOTCH_DB` environment variable:
 NOTCH_DB=/path/to/custom.db notch
 ```
 
+For a demo or a test run, `notch seed --sample` fills an empty database with sample clients, projects and a week of entries, placed around the current time. It refuses a database that already has clients or entries.
+
+Test runs can fix the time with `ALIAS_FAKE_NOW` (RFC 3339, the name every Alias app uses). It only works together with `NOTCH_TEST_CLI=1` and `NOTCH_DB`, so it can't touch real tracking; otherwise notch ignores it with a warning. The time doesn't move: run each command with the time you want it to see.
+
+```sh
+export NOTCH_DB=$(mktemp -d)/notch.db NOTCH_TEST_CLI=1
+ALIAS_FAKE_NOW=2026-06-17T14:30:00Z notch seed --sample
+ALIAS_FAKE_NOW=2026-06-17T15:00:00Z notch start --task "Agent run @Acme" -json
+ALIAS_FAKE_NOW=2026-06-17T15:45:30Z notch stop -json   # exactly 45:30
+```
+
 ---
 
 ## Status output
