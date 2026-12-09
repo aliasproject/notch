@@ -1295,11 +1295,12 @@ func resolveDBPath() (string, error) {
 	return filepath.Join(dir, "notch.db"), nil
 }
 
-// runSeed fills the database at NOTCH_DB (or the default path) with the
-// sample clients, projects and entries the render tests draw, for demos
-// and agent test runs. It refuses a database that already has clients or
-// entries, so it can't mix sample data into real tracking. The entries
-// are placed around the current time (ALIAS_FAKE_NOW in a test run).
+// runSeed fills the database at NOTCH_DB with the sample clients,
+// projects and entries the render tests draw, for demos and agent test
+// runs. It needs NOTCH_DB set, so it never writes to the default (real)
+// database even when that's still empty, and it refuses a database that
+// already has clients or entries. The entries are placed around the
+// current time (ALIAS_FAKE_NOW in a test run).
 func runSeed(args []string) {
 	fs := flag.NewFlagSet("seed", flag.ExitOnError)
 	sample := fs.Bool("sample", false, "add the sample data (required: the only kind there is)")
@@ -1307,6 +1308,9 @@ func runSeed(args []string) {
 	rejectArgs(fs)
 	if !*sample {
 		exitf("error: pass --sample to add the sample clients, projects and entries")
+	}
+	if os.Getenv("NOTCH_DB") == "" {
+		exitf("error: seed only writes to a database named by NOTCH_DB, never the default one: NOTCH_DB=/tmp/demo.db notch seed --sample")
 	}
 
 	database := openDBOrExit()

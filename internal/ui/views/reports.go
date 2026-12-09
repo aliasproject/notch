@@ -115,7 +115,7 @@ type ReportsModel struct {
 	errs      fieldErrors
 
 	// now is the clock the presets and the today bar read; nil means
-	// time.Now. Tests set it.
+	// clock.Now. Tests set it.
 	now Clock
 }
 
@@ -123,7 +123,7 @@ func NewReports(database *db.DB) ReportsModel {
 	return NewReportsAt(database, nil)
 }
 
-// NewReportsAt is NewReports reading the time from clock (nil: time.Now).
+// NewReportsAt is NewReports reading the time from clock (nil: clock.Now).
 func NewReportsAt(database *db.DB, clock Clock) ReportsModel {
 	m := ReportsModel{
 		db:        database,

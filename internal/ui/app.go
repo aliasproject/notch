@@ -115,7 +115,7 @@ func (m AppModel) watchDbCmd() tea.Cmd {
 // AppModel is the root Bubble Tea model.
 type AppModel struct {
 	db        *db.DB
-	clock     views.Clock // nil: time.Now
+	clock     views.Clock // nil: clock.Now
 	width     int
 	height    int
 	activeTab int
@@ -168,7 +168,7 @@ func New(database *db.DB) (AppModel, error) {
 	return NewAt(database, nil)
 }
 
-// NewAt is New reading the time from clock (nil: time.Now): the running
+// NewAt is New reading the time from clock (nil: clock.Now): the running
 // pill and every tab take it. Tests pass a fixed clock.
 func NewAt(database *db.DB, clock views.Clock) (AppModel, error) {
 	running, err := database.GetRunningEntry()

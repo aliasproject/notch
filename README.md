@@ -65,7 +65,7 @@ Override with the `NOTCH_DB` environment variable:
 NOTCH_DB=/path/to/custom.db notch
 ```
 
-For a demo or a test run, `notch seed --sample` fills an empty database with sample clients, projects and a week of entries, placed around the current time. It refuses a database that already has clients or entries.
+For a demo or a test run, `NOTCH_DB=<file> notch seed --sample` fills an empty database with sample clients, projects and a week of entries, placed around the current time. It refuses a database that already has clients or entries, and it needs `NOTCH_DB`: it never writes to the default database.
 
 Test runs can fix the time with `ALIAS_FAKE_NOW` (RFC 3339, the name every Alias app uses). It only works together with `NOTCH_TEST_CLI=1` and `NOTCH_DB`, so it can't touch real tracking; otherwise notch ignores it with a warning. The time doesn't move: run each command with the time you want it to see.
 
@@ -136,6 +136,8 @@ notch delete                                 # discard the running entry
 notch delete --id <n>                        # delete one entry
 notch delete --project <id> --task "t"       # delete every entry of one task, the running one included
 notch delete ... -json                       # print the deleted entries, as they were, in entries -json's shape
+
+NOTCH_DB=/tmp/demo.db notch seed --sample    # sample data into an empty scratch database (needs NOTCH_DB)
 ```
 
 In `clients -json` and `projects -json`, `monthSeconds` and `monthEarned` are this calendar month's finished time and its value at the client's current rate, clipped to the 1st at local midnight like `summary`'s totals; `unbilled` is every finished entry not yet invoiced, from any date, the same as `summary`'s. All three leave out the running timer, and a client's are its projects' added up, rounded to cents once. `--rate` takes a plain number from 0 to 1,000,000 (`85`, `92.50`; not `$85`). Client names are unique, and so are project names within a client: a clash is an error, not a merge. Names can't be empty or contain tabs or line breaks. `delete` refuses, saying how many entries would go (and whether the running timer is one of them), when a client or project has tracked entries, unless you pass `--yes`; with none it deletes straight away, a client's empty projects included. `-json` on `add` and `edit` prints the result in the list's shape; on `delete`, `{"id":1,"projects":2,"entries":14}`.

@@ -14,7 +14,9 @@ import (
 func notchAt(t *testing.T, path, at string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], args...)
-	cmd.Env = append(os.Environ(), "NOTCH_TEST_CLI=1", "NOTCH_DB="+path, clock.Env+"="+at)
+	// TZ pinned: the fixed times are UTC, and local days must not move
+	// with the machine's zone.
+	cmd.Env = append(os.Environ(), "TZ=UTC", "NOTCH_TEST_CLI=1", "NOTCH_DB="+path, clock.Env+"="+at)
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
@@ -78,6 +80,18 @@ func TestSeed_RefusesADatabaseWithData(t *testing.T) {
 	mustCLI(t, path, "clients", "add", "--name", "Mine")
 	failCLI(t, path, "already has clients or entries", "seed", "--sample")
 	failCLI(t, emptyDB(t), "pass --sample", "seed")
+
+	// Never the default database, even an empty one.
+	home := t.TempDir()
+	cmd := exec.Command(os.Args[0], "seed", "--sample")
+	cmd.Env = append(os.Environ(), "NOTCH_TEST_CLI=1", "NOTCH_DB=", "HOME="+home, "XDG_DATA_HOME="+home)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "NOTCH_DB") {
+		t.Errorf("seed without NOTCH_DB: %v, %q; want a refusal naming NOTCH_DB", err, out)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Errorf("seed without NOTCH_DB wrote to %s: %v", home, entries)
+	}
 }
 
 func TestFakeNow_RejectsABadValue(t *testing.T) {
