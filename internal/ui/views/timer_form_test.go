@@ -416,6 +416,9 @@ func TestNewTimerForm_KeysSaveNotesOnABrandNewEntry(t *testing.T) {
 		}
 	}
 	typeKeys("Brand new @Globex/Site")
+	if got := m.form.inputs[fieldTask].Value(); got != "Brand new @Globex/Site" {
+		t.Fatalf("task field = %q after typing", got)
+	}
 	for i := 0; i < 10 && m.form.focusIdx != fieldNotes; i++ {
 		press(tea.KeyMsg{Type: tea.KeyTab})
 	}
@@ -424,7 +427,10 @@ func TestNewTimerForm_KeysSaveNotesOnABrandNewEntry(t *testing.T) {
 	}
 	typeKeys("typed for a new entry")
 	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	feed(m, cmd)
+	m = feed(m, cmd)
+	if m.mode != timersModeList {
+		t.Fatalf("after enter, mode = %v with errors %v; want the form submitted", m.mode, m.form.errs)
+	}
 
 	e, err := m.db.GetRunningEntry()
 	if err != nil || e == nil {

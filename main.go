@@ -400,7 +400,8 @@ func runEntries(args []string) {
 // future, the end not before the start. They're checked before anything
 // is written, so a bad time creates no client or project either.
 //
-// --notes is saved with the entry, as the TUI's new-timer form does.
+// --notes is saved with the entry as given (the TUI's new-timer form
+// trims its notes; the CLI keeps them exactly).
 func runStart(args []string) {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
 	projectID := fs.Int64("project", 0, "existing project ID to start a timer on (see 'notch projects')")
