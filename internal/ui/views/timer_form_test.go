@@ -394,6 +394,50 @@ func runCmd(t *testing.T, cmd tea.Cmd) []tea.Msg {
 	return out
 }
 
+// The new-timer form keeps the notes typed for a brand-new entry, driven
+// the way a person does it: n, type the task (placing it on a new client
+// and project), tab to Notes, type, enter (ALI-3024). Typing's own
+// commands (the cursor blink) aren't run; the form's are.
+func TestNewTimerForm_KeysSaveNotesOnABrandNewEntry(t *testing.T) {
+	m := startRaceTimers(t)
+	m, cmd := m.Update(runeKey('n'))
+	m = feed(m, cmd)
+	if m.mode != timersModeNew {
+		t.Fatalf("after n, mode = %v, want the new-timer form", m.mode)
+	}
+	press := func(k tea.KeyMsg) { m, _ = m.Update(k) }
+	typeKeys := func(s string) {
+		for _, r := range s {
+			if r == ' ' {
+				press(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+			} else {
+				press(runeKey(r))
+			}
+		}
+	}
+	typeKeys("Brand new @Globex/Site")
+	for i := 0; i < 10 && m.form.focusIdx != fieldNotes; i++ {
+		press(tea.KeyMsg{Type: tea.KeyTab})
+	}
+	if m.form.focusIdx != fieldNotes {
+		t.Fatal("tab never reached Notes")
+	}
+	typeKeys("typed for a new entry")
+	m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	feed(m, cmd)
+
+	e, err := m.db.GetRunningEntry()
+	if err != nil || e == nil {
+		t.Fatalf("running entry = %+v, %v; want the new timer", e, err)
+	}
+	if e.Task != "Brand new" || e.Notes != "typed for a new entry" {
+		t.Errorf("running entry = %+v, want \"Brand new\" with its notes", e)
+	}
+	if e.Project == nil || e.Project.Name != "Site" || e.Project.Client == nil || e.Project.Client.Name != "Globex" {
+		t.Errorf("entry placed in %+v, want the new Globex › Site", e.Project)
+	}
+}
+
 func TestSubmitForm_NewTimerSavesNotesAndSelectsIt(t *testing.T) {
 	d := newTestDB(t)
 	m := newTimersOn(t, d)
